@@ -1647,7 +1647,20 @@ function taskView_(D, x) {
 }
 
 function collectedIn_(D, prefix) { return sum_(D.payments.filter(function (p) { return D.live[p.client_id] && String(p.date).indexOf(prefix) === 0; }), 'amount_inr'); }
-function costsIn_(D, m) { return sum_(D.costs, function (c) { return costInMonth_(c, m); }); }
+// Delivery costs: delivered units x the cost rate for that service, counted in the month the task's period starts.
+function deliveryTasks_(D, m, clientId) {
+  return D.tasks.filter(function (x) { return x.client_id && D.live[x.client_id] && (!clientId || x.client_id === clientId) && x.status !== 'Archived' &&
+    (!m || String(x.start_date).slice(0, m.length) === m) && (Number(x.delivered_qty) || 0) > 0; });
+}
+function deliveryIn_(D, m, clientId) { return sum_(deliveryTasks_(D, m, clientId), function (x) { return taskCost_(x, D.rates); }); }
+function deliveryLine_(D, x) {
+  var r = rateFor_(D.rates, x.type, x.start_date || D.t), c = D.vis[x.client_id] || {}, s = (D.services || []).filter(function (v) { return v.service_id === x.service_id; })[0] || {};
+  return { task_id: x.task_id, client_id: x.client_id, client_name: c.name || '', service: x.type, campaign: s.campaign || '', title: x.title,
+    month: String(x.start_date).slice(0, 7), units: Number(x.delivered_qty) || 0, unit: r ? r.unit : (s.unit || ''), rate: r ? Number(r.cost_inr) || 0 : null,
+    amount: taskCost_(x, D.rates), paid_to: r ? (D.team[r.paid_to] || r.paid_to || '') : '' };
+}
+function otherCostsIn_(D, m) { return sum_(D.costs, function (c) { return costInMonth_(c, m); }); }
+function costsIn_(D, m) { return otherCostsIn_(D, m) + deliveryIn_(D, m); }
 function openBilling_(D) { return D.billing.filter(function (b) { return D.live[b.client_id] && b.status !== 'Cancelled' && balance_(b) > 0; }); }
 
 /* ---------- Home ---------- */
@@ -1755,10 +1768,22 @@ function apiCosts_(actor, p) {
   }).sort(function (a, b) { return b.this_month - a.this_month || String(b.bill_date).localeCompare(String(a.bill_date)); });
   var byCat = {};
   rows.forEach(function (r) { if (r.this_month) byCat[r.category] = (byCat[r.category] || 0) + r.this_month; });
+  // Delivery costs from cost rates, one line per client and service for the month
+  var lines = deliveryTasks_(D, m).map(function (x) { return deliveryLine_(D, x); }), grp = {};
+  lines.forEach(function (l) {
+    var k = l.client_id + '|' + l.service + '|' + l.rate, g = grp[k] = grp[k] || { client_id: l.client_id, client_name: l.client_name, service: l.service, unit: l.unit, rate: l.rate, units: 0, amount: 0, paid_to: l.paid_to };
+    g.units += l.units; g.amount += l.amount;
+  });
+  var delivery = Object.keys(grp).map(function (k) { return grp[k]; }).sort(function (a, b) { return b.amount - a.amount || a.client_name.localeCompare(b.client_name); });
+  var delM = sum_(delivery, 'amount');
+  if (delM) byCat['Delivery'] = (byCat['Delivery'] || 0) + delM;
+  var missing = {}; delivery.forEach(function (g) { if (g.rate === null) missing[g.service] = 1; });
   var collM = collectedIn_(D, m), costM = costsIn_(D, m);
   var collY = sum_(ytdMonths, function (mm) { return collectedIn_(D, mm); }), costY = sum_(ytdMonths, function (mm) { return costsIn_(D, mm); });
   return { month: m, year: y, through: through,
-    totals: { month_costs: costM, year_costs: costY, month_collected: collM, year_collected: collY, month_profit: collM - costM, year_profit: collY - costY },
+    totals: { month_costs: costM, year_costs: costY, month_collected: collM, year_collected: collY, month_profit: collM - costM, year_profit: collY - costY,
+      month_delivery: delM, year_delivery: sum_(ytdMonths, function (mm) { return deliveryIn_(D, mm); }) },
+    delivery: delivery, missing_rates: Object.keys(missing),
     by_category: Object.keys(byCat).map(function (k) { return { category: k, amount: byCat[k] }; }).sort(function (a, b) { return b.amount - a.amount; }),
     rows: rows, rates: D.rates.map(clean_) };
 }
@@ -1769,7 +1794,7 @@ function apiCalendar_(actor, p) {
   var months = yearMonths_(y).map(function (mm) {
     var o = { month: mm, collected: collectedIn_(D, mm),
       billed: sum_(D.billing.filter(function (b) { return D.live[b.client_id] && b.status !== 'Cancelled' && b.due_date.slice(0, 7) === mm; }), 'amount_inr') };
-    if (isAdmin_(actor)) { o.costs = costsIn_(D, mm); o.profit = o.collected - o.costs; }
+    if (isAdmin_(actor)) { o.delivery = deliveryIn_(D, mm); o.costs = otherCostsIn_(D, mm) + o.delivery; o.profit = o.collected - o.costs; }
     return o;
   });
   var tot = { collected: sum_(months, 'collected'), billed: sum_(months, 'billed') };
@@ -1827,10 +1852,14 @@ function apiClient_(actor, p) {
   }).map(function (r) { var o = clean_(r); o.proposed = JSON.parse(r.proposed || '{}'); return o; });
   if (isAdmin_(actor)) {
     var y = D.t.slice(0, 4);
-    var cost = sum_(D.tasks.filter(function (x) { return x.client_id === c.client_id && String(x.start_date).slice(0, 4) === y; }), function (x) { return taskCost_(x, D.rates); }) +
-      sum_(D.costs.filter(function (x) { return x.client_id === c.client_id; }), function (x) { return sum_(yearMonths_(y), function (mm) { return mm <= curMonth_() ? costInMonth_(x, mm) : 0; }); });
+    var dl = D.tasks.filter(function (x) { return x.client_id === c.client_id && x.status !== 'Archived' && (Number(x.delivered_qty) || 0) > 0; }).map(function (x) { return deliveryLine_(D, x); })
+      .sort(function (a, b) { return b.month.localeCompare(a.month) || a.service.localeCompare(b.service); });
+    var delY = sum_(dl.filter(function (l) { return l.month.slice(0, 4) === y; }), 'amount');
+    var direct = sum_(D.costs.filter(function (x) { return x.client_id === c.client_id; }), function (x) { return sum_(yearMonths_(y), function (mm) { return mm <= curMonth_() ? costInMonth_(x, mm) : 0; }); });
+    var cost = delY + direct;
+    out.delivery_costs = { lines: dl, year: delY, all_time: sum_(dl, 'amount'), direct_year: direct };
     var coll = sum_(out.payments.filter(function (x) { return String(x.date).slice(0, 4) === y; }), 'amount_inr');
-    out.margin = { year: y, collected: coll, delivery_cost: cost, margin: coll - cost, margin_pct: coll ? Math.round((coll - cost) / coll * 100) : null };
+    out.margin = { year: y, collected: coll, delivery_cost: cost, delivery_only: delY, direct_costs: direct, margin: coll - cost, margin_pct: coll ? Math.round((coll - cost) / coll * 100) : null };
   }
   return out;
 }

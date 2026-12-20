@@ -473,6 +473,20 @@
         summaryBlock('Current period', sumPeriods(curP), curP.length ? curP.length + ' service' + (curP.length === 1 ? '' : 's') + ' running now' : 'nothing running today'),
         summaryBlock('All periods so far', allP, 'Pending here is the Balance due'))));
       v.appendChild(card('Billing periods', billingTable(d.billing, c, render)));
+      if (d.delivery_costs) {
+        var DC = d.delivery_costs, M = d.margin;
+        var dlines = DC.lines.map(function (l) {
+          return h('li', { class: 'row' }, h('div', { class: 'main' }, h('div', { class: 't' }, l.service + ' \u00b7 ' + monthName(l.month) + ' ' + l.month.slice(0, 4)),
+            h('div', { class: 's' }, l.rate === null ? l.units + ' delivered \u00b7 no cost rate set for ' + l.service : l.units + ' ' + (l.unit || 'unit') + (l.units === 1 ? '' : 's') + ' \u00d7 ' + inr(l.rate) + (l.paid_to ? ' \u00b7 ' + l.paid_to : ''))),
+            h('div', { class: 'num strong' + (l.rate === null ? ' muted' : '') }, l.rate === null ? '\u2013' : inr(l.amount)));
+        });
+        v.appendChild(card('Costs for this client', h('div', {},
+          h('div', { class: 'psum-figs num', style: 'padding:2px 16px 12px' },
+            h('div', {}, h('div', { class: 'bf-k' }, 'Delivery ' + M.year), h('div', { class: 'psum-v' }, inr(M.delivery_only))),
+            h('div', {}, h('div', { class: 'bf-k' }, 'Other costs ' + M.year), h('div', { class: 'psum-v' }, inr(M.direct_costs))),
+            h('div', {}, h('div', { class: 'bf-k' }, 'Margin ' + M.year), h('div', { class: 'psum-v ' + (M.margin < 0 ? 'bad' : 'good') }, inr(M.margin)))),
+          list(dlines, 'Delivery costs appear here as tasks are marked delivered, priced by the cost rates on the Costs page.'))));
+      }
       v.appendChild(h('div', { class: 'grid two' },
         card('Tasks', list(d.tasks.map(taskRow), 'No tasks.'), h('button', { class: 'btn small', onclick: function () { editRecord('Tasks', null, render, { client_id: c.client_id }); } }, '+ Task')),
         card('Payments', list(d.payments.map(function (p) {
@@ -828,8 +842,8 @@
     Promise.all([api('costs', { month: m }, { cache: true }), loadMaps()]).then(function (r) {
       var d = r[0], T = d.totals; clear(v);
       v.appendChild(h('div', { class: 'tiles' },
-        tile('Costs in ' + monthName(m), inr(T.month_costs)),
-        tile('Costs this year', inr(T.year_costs), { sub: 'to ' + monthName(d.through) }),
+        tile('Costs in ' + monthName(m), inr(T.month_costs), { sub: inr(T.month_delivery || 0) + ' delivery' }),
+        tile('Costs this year', inr(T.year_costs), { sub: inr(T.year_delivery || 0) + ' delivery, to ' + monthName(d.through) }),
         tile('Profit in ' + monthName(m), inr(T.month_profit), { tone: T.month_profit < 0 ? 'alert' : 'good', sub: inr(T.month_collected) + ' collected' }),
         tile('Profit this year', inr(T.year_profit), { tone: T.year_profit < 0 ? 'alert' : 'brand', sub: inr(T.year_collected) + ' collected' })));
       var maxCat = Math.max.apply(null, d.by_category.map(function (x) { return x.amount; }).concat([1]));
@@ -842,13 +856,23 @@
           h('div', { class: 'main' }, h('div', { class: 't' }, c.particular), h('div', { class: 's' }, [c.category, cyc, 'billed ' + nice(c.bill_date), c.client_name, c.paid_to, c.end_date ? 'ends ' + nice(c.end_date) : ''].filter(Boolean).join(' \u00b7 '))),
           h('div', { class: 'end' }, h('div', { class: 'num strong' }, c.this_month ? inr(c.this_month) : '\u2013'), h('div', { class: 'tiny muted' }, 'this month')));
       });
+      var dl = (d.delivery || []).map(function (g) {
+        return h('li', { class: 'row tap', onclick: function () { go('clients/' + g.client_id); } },
+          h('div', { class: 'main' }, h('div', { class: 't' }, g.client_name + ' \u00b7 ' + g.service),
+            h('div', { class: 's' }, g.rate === null ? g.units + ' delivered \u00b7 no cost rate for ' + g.service : g.units + ' ' + (g.unit || 'unit') + (g.units === 1 ? '' : 's') + ' \u00d7 ' + inr(g.rate) + (g.paid_to ? ' \u00b7 ' + g.paid_to : ''))),
+          h('div', { class: 'num strong' + (g.rate === null ? ' muted' : '') }, g.rate === null ? '\u2013' : inr(g.amount)));
+      });
+      var miss = (d.missing_rates || []).length ? h('p', { class: 'muted small', style: 'margin:10px 0 0' }, 'No cost rate yet for ' + d.missing_rates.join(', ') + '. Add one below to count it.') : '';
       v.appendChild(h('div', { class: 'grid two-wide' },
-        card('All costs', list(rows, 'No costs yet. Add rent, software, salaries and freelancer bills.')),
+        h('div', { class: 'stack' },
+          card('Delivery costs in ' + monthName(m), h('div', {}, list(dl, 'Delivered units \u00d7 your cost rates show here, per client. Mark tasks delivered to count them.'), miss),
+            h('span', { class: 'num strong' }, inr(T.month_delivery || 0))),
+          card('Other costs', list(rows, 'No costs yet. Add rent, software, salaries and freelancer bills.'))),
         h('div', { class: 'stack' },
           card('This month by category', d.by_category.length ? cats : h('div', { class: 'empty' }, 'Nothing this month.')),
           card('Delivery cost rates', list(d.rates.map(function (x) {
             return h('li', { class: 'row tap', onclick: function () { editRecord('Cost rates', x, render); } }, h('div', { class: 'main' }, h('div', { class: 't' }, x.service), h('div', { class: 's' }, 'per ' + x.unit + (x.paid_to ? ' \u00b7 ' + x.paid_to : '') + ' \u00b7 from ' + nice(x.effective_from))), h('div', { class: 'num strong' }, inr(x.cost_inr)));
-          }), 'Add what you pay per post, reel or shoot to see margin per client.'), h('button', { class: 'btn small', onclick: function () { editRecord('Cost rates', null, render); } }, '+ Rate')))));
+          }), 'Add what you pay per post, reel or shoot. Delivered units are then costed automatically, per client and overall.'), h('button', { class: 'btn small', onclick: function () { editRecord('Cost rates', null, render); } }, '+ Rate')))));
     }).catch(function (e) { failed(v, e); });
   }
 

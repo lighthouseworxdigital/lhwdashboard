@@ -261,6 +261,25 @@ ok('calendar: collected, costs and profit per month', () => {
   assert(!('costs' in must(call('calendar', {}, salesKey)).months[0]));
 });
 
+ok('delivery rates flow into costs: client page, Costs, calendar and Home profit', () => {
+  const tk = must(call('list', { table: 'Tasks' })).rows.find(x => x.start_date.slice(0, 7) === m && x.client_id);
+  const before = must(call('costs', { month: m })).totals;
+  const cal0 = must(call('calendar', {})).months.find(x => x.month === m).costs;
+  must(call('create', { table: 'Cost rates', record: { service: tk.type, unit: 'post', cost_inr: 300, effective_from: m + '-01' } }));
+  must(call('update', { table: 'Tasks', id: tk.task_id, changes: { delivered_qty: 3 } }));
+  const cs = must(call('costs', { month: m }));
+  const line = cs.delivery.find(g => g.client_id === tk.client_id && g.service === tk.type);
+  assert(line && line.rate === 300 && line.amount >= 900, JSON.stringify(cs.delivery));
+  assert.equal(cs.totals.month_costs, before.month_costs + (cs.totals.month_delivery - (before.month_delivery || 0)));
+  assert(cs.by_category.find(x => x.category === 'Delivery'));
+  assert.equal(must(call('calendar', {})).months.find(x => x.month === m).costs, cal0 + cs.totals.month_delivery - (before.month_delivery || 0));
+  const cl = must(call('client', { client_id: tk.client_id }));
+  assert(cl.delivery_costs.lines.some(l => l.task_id === tk.task_id && l.amount === 900));
+  assert(cl.margin.delivery_only >= 900);
+  assert.equal(must(call('dashboard', {})).profit.month_costs, cs.totals.month_costs);
+  assert(!must(call('client', { client_id: tk.client_id }, salesKey)).delivery_costs);
+});
+
 ok('telegram: link, agent tools, confirmation, approvals from the chat', () => {
   const code = env.props.OWNER_LINK_CODE;
   env.props.TG_SECRET = 'sec'; env.props.ANTHROPIC_API_KEY = 'k';

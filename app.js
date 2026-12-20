@@ -532,6 +532,11 @@
   }
 
   /* ---------- record form (works for every table) ---------- */
+  function label(name) {
+    var t = name.replace(/_id$/, '').replace(/_inr$/, ' (\u20b9)').replace(/_/g, ' ');
+    return t.charAt(0).toUpperCase() + t.slice(1);
+  }
+
   function openSheet(title, children) {
     $('sheet-title').textContent = title;
     var b = clear($('sheet-body')); add(b, children);
@@ -571,7 +576,7 @@
       }
       el.value = data[name] === undefined || data[name] === null ? '' : data[name];
       inputs[name] = el;
-      return h('label', { class: 'field' }, h('span', {}, name.replace(/_/g, ' ').replace(/ inr$/, ' (\u20b9)')), el, h('small', {}, c[2]));
+      return h('label', { class: 'field' }, h('span', {}, label(name)), el, h('small', {}, c[2]));
     });
     var save = h('button', { class: 'btn primary', onclick: function () {
       var out = {};
@@ -594,7 +599,12 @@
         if (!confirm('Archive ' + rec[idCol] + '? It is kept, just hidden from open lists.')) return;
         api('archive', { table: table, id: rec[idCol] }).then(function () { closeSheet(); toast('Archived'); (after || render)(); }).catch(function (e) { toast(e.message); });
       } }, 'Archive') : '';
-    openSheet((isNew ? 'New ' : '') + table.replace(/s$/, '') + (isNew ? '' : ' ' + rec[idCol]), [fields, h('div', { class: 'form-actions' }, archive, h('button', { class: 'btn', onclick: closeSheet }, 'Cancel'), save)]);
+    var del = !isNew && (table === 'Deliverables' || table === 'Reminders') && rank() >= 3
+      ? h('button', { class: 'btn danger', onclick: function () {
+        if (!confirm('Delete ' + rec[idCol] + (rec.title ? ' "' + rec.title + '"' : '') + '?\n\nUse this only for something entered by mistake. It disappears from the sheet; a copy stays in the Change log.')) return;
+        api('delete', { table: table, id: rec[idCol] }).then(function () { closeSheet(); toast('Deleted ' + rec[idCol]); (after || render)(); }).catch(function (e) { toast(e.message); });
+      } }, 'Delete') : '';
+    openSheet((isNew ? 'New ' : '') + table.replace(/s$/, '') + (isNew ? '' : ' ' + rec[idCol]), [fields, h('div', { class: 'form-actions', style: 'flex-wrap:wrap' }, archive, del, h('button', { class: 'btn', onclick: closeSheet }, 'Cancel'), save)]);
   }
 
   /* ---------- boot ---------- */

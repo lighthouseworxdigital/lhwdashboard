@@ -612,7 +612,7 @@
       h('div', { class: 'svc-head' }, h('strong', {}, 'Service ' + n), onRemove ? h('button', { class: 'btn ghost small danger', onclick: function () { el.remove(); onRemove(); } }, 'Remove') : ''),
       h('div', { class: 'field' }, h('span', {}, 'Service (pick one)'), radios),
       h('div', { class: 'two-col' }, fieldWrap('Campaign or property', I.campaign), fieldWrap('Contract', I.contract_type, 'Paid upfront each period')),
-      h('div', { class: 'two-col' }, h('label', { class: 'field' }, amtLabel, I.amount_inr), h('div', { class: 'two-col tight' }, fieldWrap('Units each period', I.included_units, 'Creates tasks'), fieldWrap('Unit', I.unit))),
+      h('div', { class: 'two-col' }, h('label', { class: 'field' }, amtLabel, I.amount_inr), h('div', { class: 'two-col tight' }, fieldWrap('Units each period', I.included_units, 'Tasks to deliver; 1 if blank'), fieldWrap('Unit', I.unit))),
       h('div', { class: 'two-col' }, fieldWrap('Start date', I.start_date, 'The first period starts and falls due here'), h('div', { class: 'field' }, h('span', {}, 'Renews on'), renews, h('small', {}, 'Worked out from the contract'))),
       h('div', { class: 'fee-status' },
         h('div', { class: 'two-col' }, fieldWrap('Fee status (first period)', I.fee_status), fieldWrap('Date pending', I.date_pending, 'Only when pending: the date it fell due')),
@@ -652,6 +652,7 @@
       var svcs = blocks.map(function (b) { return b.read(); }).filter(function (s) { return s.service || s.amount_inr; });
       for (var i = 0; i < svcs.length; i++) if (!svcs[i].service || !(Number(svcs[i].amount_inr) > 0)) { toast('Each service needs a service picked and a fee'); return; }
       for (var j = 0; j < svcs.length; j++) { var o = svcs[j].opening; if (o.status === 'Collected' && Number(o.amount_collected) > Number(svcs[j].amount_inr)) { toast('Amount collected is more than the fee for ' + svcs[j].service); return; } }
+      if (!svcs.length && !confirm('Save ' + I.name.value.trim() + ' without a service?\n\nNo billing, payments or tasks are created until a service is added. Pick a service and fee in the form to set them up now.')) return;
       var rec = { name: I.name.value.trim(), phone: I.phone.value.trim(), contact_name: I.contact_name.value.trim(), city: I.city.value.trim(), industry: I.industry.value.trim() };
       if (I.salesperson && I.salesperson.value) rec.salesperson = I.salesperson.value;
       save.disabled = true; save.textContent = 'Saving\u2026';
@@ -782,8 +783,10 @@
       var q = h('input', { type: 'search', placeholder: 'Search', value: f.q, 'aria-label': 'Search tasks' });
       var ty = h('select', { 'aria-label': 'Type' }, h('option', { value: '' }, 'Any type'), S.meta.lists.service.map(function (x) { return h('option', { value: x }, x); }));
       var who = h('select', { 'aria-label': 'Team member' }, h('option', { value: '' }, 'Anyone'), h('option', { value: 'me' }, 'Mine'), d.team.map(function (m) { return h('option', { value: m.member_id }, m.name); }));
-      ty.value = f.type; who.value = f.who;
-      [q, ty, who].forEach(function (el) { bar.appendChild(el); el.addEventListener(el === q ? 'input' : 'change', function () { f.q = q.value.toLowerCase(); f.type = ty.value; f.who = who.value; sessionStorage.setItem('lwx_tf', JSON.stringify(f)); draw(); }); });
+      var cmap = {}; d.rows.forEach(function (x) { if (x.client_id) cmap[x.client_id] = x.client_name; });
+      var cl = h('select', { 'aria-label': 'Client' }, h('option', { value: '' }, 'All clients'), Object.keys(cmap).sort(function (a, b) { return String(cmap[a]).localeCompare(String(cmap[b])); }).map(function (k) { return h('option', { value: k }, cmap[k]); }));
+      ty.value = f.type; who.value = f.who; cl.value = f.client || '';
+      [q, cl, ty, who].forEach(function (el) { bar.appendChild(el); el.addEventListener(el === q ? 'input' : 'change', function () { f.q = q.value.toLowerCase(); f.type = ty.value; f.who = who.value; f.client = cl.value; sessionStorage.setItem('lwx_tf', JSON.stringify(f)); draw(); }); });
       v.appendChild(bar);
       var holder = h('div', {}); v.appendChild(holder);
       var draw = function () {
@@ -791,12 +794,23 @@
           if (f.show === 'late' && !x.overdue) return false;
           if (f.show === 'week' && !(x.status === 'Open' && x.end_date && x.end_date <= week)) return false;
           if (f.type && x.type !== f.type) return false;
+          if (f.client && x.client_id !== f.client) return false;
           if (f.who === 'me' ? x.assigned_to !== S.me.member_id : f.who && x.assigned_to !== f.who) return false;
           return !f.q || (x.title + ' ' + x.client_name + ' ' + x.type).toLowerCase().indexOf(f.q) >= 0;
         });
         clear(holder);
         var pend = rows.reduce(function (s, x) { return s + x.pending_qty; }, 0);
         holder.appendChild(h('div', { class: 'summary-line' }, h('strong', {}, rows.length + ' task' + (rows.length === 1 ? '' : 's')), ' \u00b7 ' + pend + ' units pending', rows.filter(function (x) { return x.overdue; }).length ? h('span', { class: 'bad' }, ' \u00b7 ' + rows.filter(function (x) { return x.overdue; }).length + ' overdue') : ''));
+        // Billed units against delivered and pending, per service type.
+        var byType = {}, tOrder = [];
+        rows.forEach(function (x) { var k = x.type || 'Other'; if (!byType[k]) { byType[k] = { billed: 0, done: 0, pending: 0, tasks: 0 }; tOrder.push(k); } var g = byType[k]; g.billed += Number(x.package_qty) || 0; g.done += Number(x.delivered_qty) || 0; g.pending += Number(x.pending_qty) || 0; g.tasks++; });
+        if (tOrder.length) holder.appendChild(card('By service type', h('div', { class: 'scroll-x' }, h('table', { class: 'data' },
+          h('thead', {}, h('tr', {}, h('th', {}, 'Service'), h('th', { class: 'r' }, 'Tasks'), h('th', { class: 'r' }, 'Billed units'), h('th', { class: 'r' }, 'Delivered'), h('th', { class: 'r' }, 'Pending'), h('th', {}, ''))),
+          h('tbody', {}, tOrder.map(function (k) { var g = byType[k];
+            return h('tr', { style: 'cursor:pointer', onclick: function () { f.type = f.type === k ? '' : k; ty.value = f.type; sessionStorage.setItem('lwx_tf', JSON.stringify(f)); draw(); } },
+              h('td', {}, k), h('td', { class: 'r num' }, g.tasks), h('td', { class: 'r num' }, g.billed), h('td', { class: 'r num good' }, g.done), h('td', { class: 'r num' + (g.pending ? ' bad' : '') }, g.pending),
+              h('td', { style: 'width:30%;min-width:90px' }, progress(g.done, g.billed))); })))),
+          h('span', { class: 'muted' }, f.show === 'all' ? 'all tasks' : 'tasks shown')));
         var groups = {}, order = [];
         rows.forEach(function (x) { var k = x.client_name || 'No client'; if (!groups[k]) { groups[k] = []; order.push(k); } groups[k].push(x); });
         if (!rows.length) holder.appendChild(card('', h('div', { class: 'empty pad' }, 'No tasks here.')));

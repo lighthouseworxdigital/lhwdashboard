@@ -9,11 +9,15 @@ function makeSheet(name) {
     name, grid,
     getLastRow() { let n = 0; grid.forEach((r, i) => { if (r && r.some(v => v !== '' && v !== undefined)) n = i + 1; }); return n; },
     getMaxRows() { return 1000; },
+    getLastColumn() { let n = 0; grid.forEach(r => { if (r) r.forEach((v, j) => { if (v !== '' && v !== undefined) n = Math.max(n, j + 1); }); }); return n; },
+    setFrozenRows() {},
     deleteRow(n) { grid.splice(n - 1, 1); },
     getRange(row, col, nr = 1, nc = 1) {
       return {
         getDisplayValues() { const out = []; for (let i = 0; i < nr; i++) { const r = grid[row - 1 + i] || []; const line = []; for (let j = 0; j < nc; j++) line.push(r[col - 1 + j] === undefined ? '' : String(r[col - 1 + j])); out.push(line); } return out; },
         setValues(v) { for (let i = 0; i < nr; i++) { grid[row - 1 + i] = grid[row - 1 + i] || []; for (let j = 0; j < nc; j++) grid[row - 1 + i][col - 1 + j] = v[i][j]; } },
+        getValues() { const out = []; for (let i = 0; i < nr; i++) { const r = grid[row - 1 + i] || []; const line = []; for (let j = 0; j < nc; j++) line.push(r[col - 1 + j] === undefined ? '' : r[col - 1 + j]); out.push(line); } return out; },
+        clearContent() { for (let i = 0; i < nr; i++) { const r = grid[row - 1 + i]; if (r) for (let j = 0; j < nc; j++) r[col - 1 + j] = ''; } },
         setNumberFormats() {}, setNumberFormat() {}
       };
     }
@@ -23,7 +27,7 @@ function makeSheet(name) {
 function makeBook(tabs, schemaBook) {
   const sheets = {};
   tabs.forEach(t => { sheets[t] = makeSheet(t); sheets[t].grid[0] = schemaBook[t].columns.map(c => c[0]); });
-  return { getSheetByName: n => sheets[n], sheets };
+  return { getSheetByName: n => sheets[n], insertSheet: n => (sheets[n] = makeSheet(n)), sheets };
 }
 
 function load(opts = {}) {

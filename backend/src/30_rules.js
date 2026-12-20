@@ -35,7 +35,7 @@ function refreshBilling_(billingId) {
   return systemUpdate_('Billing periods', billingId, next);
 }
 
-function clientIsLive_(c) { return c && c.status === 'Active' && c.approval !== 'Awaiting' && c.approval !== 'Rejected'; }
+function clientIsLive_(c) { return c && (c.status === 'Active' || !c.status) && c.approval !== 'Awaiting' && c.approval !== 'Rejected'; }
 
 // Creates every billing period that is due within the notice window, for one service or all.
 // Catches up on past periods too, so a service entered with an old start date gets its history.
@@ -53,11 +53,11 @@ function generateBilling_(t, serviceId) {
       b.status = billingStatus_(b, t);
       appendRow_('Billing periods', b, SYSTEM_ACTOR, 'System');
       if (due === s.start_date) applyStoredOpening_(s, b);
-      if (Number(s.included_units) > 0) {
-        appendRow_('Tasks', { client_id: s.client_id, service_id: s.service_id, billing_id: b.billing_id, type: s.service,
-          title: s.service + (s.campaign ? ' (' + s.campaign + ')' : '') + ' \u00b7 ' + MONTHS_SHORT_[Number(due.slice(5, 7)) - 1] + ' ' + due.slice(0, 4), package_qty: Number(s.included_units), delivered_qty: 0,
-          start_date: b.period_start, end_date: b.period_end, assigned_to: '', status: b.period_end < t ? 'Done' : 'Open', link: '' }, SYSTEM_ACTOR, 'System');
-      }
+      // Every billing period gets its task: the units the fee covers (1 when none are given).
+      var qty = Number(s.included_units) > 0 ? Number(s.included_units) : 1, past = b.period_end < t;
+      appendRow_('Tasks', { client_id: s.client_id, service_id: s.service_id, billing_id: b.billing_id, type: s.service,
+        title: s.service + (s.campaign ? ' (' + s.campaign + ')' : '') + ' \u00b7 ' + MONTHS_SHORT_[Number(due.slice(5, 7)) - 1] + ' ' + due.slice(0, 4), package_qty: qty, delivered_qty: past ? qty : 0,
+        start_date: b.period_start, end_date: b.period_end, assigned_to: '', status: past ? 'Done' : 'Open', link: '' }, SYSTEM_ACTOR, 'System');
       created.push({ billing: b, client: c, service: s });
       due = addMonths_(due, n);
     }

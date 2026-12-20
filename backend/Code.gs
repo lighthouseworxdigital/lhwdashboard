@@ -1435,7 +1435,7 @@ function refreshBilling_(billingId) {
   return systemUpdate_('Billing periods', billingId, next);
 }
 
-function clientIsLive_(c) { return c && c.status === 'Active' && c.approval !== 'Awaiting' && c.approval !== 'Rejected'; }
+function clientIsLive_(c) { return c && (c.status === 'Active' || !c.status) && c.approval !== 'Awaiting' && c.approval !== 'Rejected'; }
 
 // Creates every billing period that is due within the notice window, for one service or all.
 // Catches up on past periods too, so a service entered with an old start date gets its history.
@@ -1453,11 +1453,11 @@ function generateBilling_(t, serviceId) {
       b.status = billingStatus_(b, t);
       appendRow_('Billing periods', b, SYSTEM_ACTOR, 'System');
       if (due === s.start_date) applyStoredOpening_(s, b);
-      if (Number(s.included_units) > 0) {
-        appendRow_('Tasks', { client_id: s.client_id, service_id: s.service_id, billing_id: b.billing_id, type: s.service,
-          title: s.service + (s.campaign ? ' (' + s.campaign + ')' : '') + ' \u00b7 ' + MONTHS_SHORT_[Number(due.slice(5, 7)) - 1] + ' ' + due.slice(0, 4), package_qty: Number(s.included_units), delivered_qty: 0,
-          start_date: b.period_start, end_date: b.period_end, assigned_to: '', status: b.period_end < t ? 'Done' : 'Open', link: '' }, SYSTEM_ACTOR, 'System');
-      }
+      // Every billing period gets its task: the units the fee covers (1 when none are given).
+      var qty = Number(s.included_units) > 0 ? Number(s.included_units) : 1, past = b.period_end < t;
+      appendRow_('Tasks', { client_id: s.client_id, service_id: s.service_id, billing_id: b.billing_id, type: s.service,
+        title: s.service + (s.campaign ? ' (' + s.campaign + ')' : '') + ' \u00b7 ' + MONTHS_SHORT_[Number(due.slice(5, 7)) - 1] + ' ' + due.slice(0, 4), package_qty: qty, delivered_qty: past ? qty : 0,
+        start_date: b.period_start, end_date: b.period_end, assigned_to: '', status: past ? 'Done' : 'Open', link: '' }, SYSTEM_ACTOR, 'System');
       created.push({ billing: b, client: c, service: s });
       due = addMonths_(due, n);
     }
@@ -2526,6 +2526,9 @@ function setup_() {
 }
 
 // Tabs the schema needs that the sheets do not have yet (v1 to v2), with their header row.
+// Old column names that v2 renamed; their data moves to the new name.
+var RENAMED_COLUMNS = { contact_phone: 'phone', service_type: 'service' };
+
 function ensureTabs_() {
   for (var book in SCHEMA.books) {
     var ss = SpreadsheetApp.openById(prop_(book === 'Finance' ? 'FIN_ID' : 'OPS_ID'));
@@ -2533,14 +2536,42 @@ function ensureTabs_() {
       var cols = SCHEMA.books[book][table].columns.map(function (c) { return c[0]; });
       var sh = ss.getSheetByName(table);
       if (!sh) { sh = ss.insertSheet(table); console.log('Added tab ' + table + ' to ' + book); }
-      var head = sh.getRange(1, 1, 1, cols.length).getDisplayValues()[0];
-      if (head.join('|') !== cols.join('|')) {
-        if (sh.getLastRow() > 1 && head[0] && head[0] !== cols[0]) throw new Error('Tab ' + table + ' has data under different columns; fix it by hand first');
-        sh.getRange(1, 1, 1, cols.length).setValues([cols]);
-        if (sh.setFrozenRows) sh.setFrozenRows(1);
+      var width = Math.max(sh.getLastColumn(), cols.length, 1);
+      var head = sh.getRange(1, 1, 1, width).getDisplayValues()[0];
+      while (head.length && !head[head.length - 1]) head.pop();
+      if (head.join('|') === cols.join('|')) continue;
+      var last = sh.getLastRow();
+      if (last > 1 && head.length) {
+        if (head[0] !== cols[0]) throw new Error('Tab ' + table + ' has data under different columns; fix it by hand first');
+        // Move each value to its column by name, so existing rows keep their meaning.
+        var data = sh.getRange(2, 1, last - 1, head.length).getValues();
+        var out = data.map(function (row) {
+          var o = {}; head.forEach(function (h, i) { o[RENAMED_COLUMNS[h] && cols.indexOf(h) < 0 ? RENAMED_COLUMNS[h] : h] = row[i]; });
+          return cols.map(function (c) { return o[c] === undefined ? '' : o[c]; });
+        });
+        sh.getRange(2, 1, last - 1, width).clearContent();
+        sh.getRange(2, 1, out.length, cols.length).setValues(out);
+        console.log('Moved ' + out.length + ' row(s) of ' + table + ' to the v2 columns');
       }
+      sh.getRange(1, 1, 1, width).clearContent();
+      sh.getRange(1, 1, 1, cols.length).setValues([cols]);
+      if (sh.setFrozenRows) sh.setFrozenRows(1);
     }
   }
+}
+
+// One-off: restart client IDs at CL-001 and clear test rows left in the unused v1 tabs.
+// Run from the Apps Script editor. Refuses while any client exists, so an ID is never shared.
+function resetClientNumbering() {
+  var left = readRows_('Clients').length;
+  if (left) throw new Error('There are still ' + left + ' client(s) in the Clients tab. Delete them first; client IDs only restart when the tab is empty.');
+  props_().deleteProperty('seq_Clients');
+  var ss = SpreadsheetApp.openById(prop_('OPS_ID')), fin = SpreadsheetApp.openById(prop_('FIN_ID'));
+  [[ss, 'Deliverables'], [ss, 'Projects'], [fin, 'Contracts'], [fin, 'Invoices'], [fin, 'Expenses']].forEach(function (x) {
+    var sh = x[0].getSheetByName(x[1]);
+    if (sh && sh.getLastRow() > 1) { sh.getRange(2, 1, sh.getLastRow() - 1, sh.getLastColumn()).clearContent(); console.log('Cleared old v1 rows in ' + x[1]); }
+  });
+  console.log('Done. The next client you add will be CL-001.');
 }
 
 function makeOwnerKey() {

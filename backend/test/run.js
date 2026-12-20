@@ -1,3 +1,4 @@
+const vm = require('vm');
 const assert = require('assert');
 const { load } = require('./harness');
 
@@ -296,6 +297,27 @@ ok('daily job: rules, briefs and delivery alerts', () => {
   assert(msgs.some(x => x.body.chat_id === '99' && /^Brief for/.test(x.body.text) && /Fees overdue/.test(x.body.text)));
   assert(msgs.some(x => x.body.chat_id === '666' && /Delivery overdue: Site shoot/.test(x.body.text)));
   assert(!msgs.some(x => x.body.chat_id === '666' && /Fees/.test(x.body.text)), 'service team never sees fees');
+});
+
+ok('setup moves existing rows to the v2 columns; client IDs restart only when empty', () => {
+  const { load } = require('./harness');
+  const e2 = load(); const C2 = e2.ctx;
+  // a v1 Clients tab with one row in the old column order
+  e2.ops.sheets.Clients.grid.length = 0;
+  e2.ops.sheets.Clients.grid.push(['client_id', 'name', 'status', 'industry', 'city', 'contact_name', 'contact_phone', 'start_date', 'notes'],
+    ['CL-001', 'Krishanvir Choudhary', 'Active', 'Real Estate', 'Jaipur', 'Krishanvir', '+918290927072', '2026-12-19', '']);
+  const o = console.log; console.log = () => {}; C2.setup(); console.log = o;
+  const row = e2.ops.sheets.Clients.grid[1];
+  const head = e2.ops.sheets.Clients.grid[0];
+  const rec = {}; head.forEach((h, i) => rec[h] = row[i]);
+  assert.equal(rec.status, 'Active'); assert.equal(rec.phone, '+918290927072'); assert.equal(rec.city, 'Jaipur'); assert.equal(rec.start_date, '2026-12-19');
+  assert.equal(head.filter(Boolean).length, 11);
+  // reset refuses while a client exists
+  assert.throws(() => C2.resetClientNumbering(), /still 1 client/);
+  e2.ops.sheets.Clients.grid.splice(1, 1); vm.runInContext('ROW_CACHE_ = {}', C2);
+  e2.props.seq_Clients = '3';
+  console.log = () => {}; C2.resetClientNumbering(); console.log = o;
+  assert(!('seq_Clients' in e2.props));
 });
 
 console.log(pass + ' passed');

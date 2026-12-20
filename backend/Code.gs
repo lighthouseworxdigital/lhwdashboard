@@ -1079,7 +1079,12 @@ function apiCreate_(actor, p) {
   if (spec.system || table === 'Billing periods') fail_('forbidden', table + ' is written by the system only');
   return withLock_(function () {
     var rec = buildRecord_(table, p.record, actor);
-    if (isAdmin_(actor)) return viewOf_(actor, table, commitCreate_(actor, table, rec, p._channel));
+    var opening = table === 'Services' ? normOpening_(p.opening || (p.record || {}).opening, rec) : null;
+    if (isAdmin_(actor)) {
+      var made = commitCreate_(actor, table, rec, p._channel);
+      if (opening) applyOpening_(made, opening);
+      return viewOf_(actor, table, made);
+    }
     if (table === 'Reminders') {
       if (rec.owner !== actor.member_id) fail_('forbidden', 'You can add reminders for yourself only');
       if (rec.client_id && isSales_(actor) && !ownsClient_(actor, rec.client_id)) fail_('forbidden', 'That client is not yours');
@@ -1095,7 +1100,9 @@ function apiCreate_(actor, p) {
     }
     if (['Services', 'Tasks', 'Payments'].indexOf(table) < 0) fail_('forbidden', 'Your role cannot add to ' + table);
     if (!ownsClient_(actor, clientIdOf_(table, rec))) fail_('forbidden', 'That client is not yours');
-    return requestResult_(makeRequest_(actor, table, 'Create', '', rec, summarise_(table, rec), p._channel));
+    var proposed = rec, summary = summarise_(table, rec);
+    if (opening) { proposed = JSON.parse(JSON.stringify(rec)); proposed._opening = opening; summary += openingText_(opening); }
+    return requestResult_(makeRequest_(actor, table, 'Create', '', proposed, summary, p._channel));
   });
 }
 
@@ -1364,11 +1371,13 @@ function apiDecide_(actor, p) {
     if (approve) {
       if (cr.action === 'Create' && cr.table === 'Clients') {
         result = systemUpdate_('Clients', cr.record_id, { approval: 'Approved' }, p._channel);
+        readRows_('Services').forEach(function (s) { if (s.client_id === cr.record_id) generateBilling_(today_(), s.service_id); });
         log_(actor, p._channel, 'approve', 'Clients', cr.record_id, null, null);
       } else if (cr.action === 'Create') {
         var requester = actorFromMember_(memberById_(cr.requested_by));
         var rec = buildRecord_(cr.table, proposed, requester);
         result = commitCreate_(actor, cr.table, rec, p._channel);
+        if (cr.table === 'Services' && proposed._opening) applyOpening_(result, proposed._opening);
       } else {
         var row = findRow_(cr.table, cr.record_id);
         if (!row) fail_('not_found', cr.table + ' ' + cr.record_id + ' no longer exists');
@@ -1443,6 +1452,7 @@ function generateBilling_(t, serviceId) {
         due_date: due, amount_inr: Number(s.amount_inr) || 0, received_inr: 0, status: '', invoice_no: '', invoice_date: '' };
       b.status = billingStatus_(b, t);
       appendRow_('Billing periods', b, SYSTEM_ACTOR, 'System');
+      if (due === s.start_date) applyStoredOpening_(s, b);
       if (Number(s.included_units) > 0) {
         appendRow_('Tasks', { client_id: s.client_id, service_id: s.service_id, billing_id: b.billing_id, type: s.service,
           title: s.service + (s.campaign ? ' (' + s.campaign + ')' : '') + ' \u00b7 ' + MONTHS_SHORT_[Number(due.slice(5, 7)) - 1] + ' ' + due.slice(0, 4), package_qty: Number(s.included_units), delivered_qty: 0,
@@ -1533,6 +1543,64 @@ function rateFor_(rates, service, date) {
 function taskCost_(task, rates) {
   var r = rateFor_(rates, task.type, task.start_date || today_());
   return r ? (Number(task.delivered_qty) || 0) * (Number(r.cost_inr) || 0) : 0;
+}
+
+/* ---------- opening fee status, set when a service is added ----------
+   The client form asks whether the first period's fee is Collected (date and amount
+   received) or Pending (the date it fell due). Collected becomes a Payment on the first
+   billing period; Pending sets that period's due date. If the first period does not exist
+   yet (start date more than a week ahead, or the client still awaits approval), the entry
+   is kept in a script property and applied when the period is created. */
+function normOpening_(op, svc) {
+  if (!op || !op.status) return null;
+  var st = String(op.status).trim().toLowerCase();
+  if (st === 'received') st = 'collected';
+  if (st !== 'collected' && st !== 'pending') fail_('bad_value', 'Fee status must be Collected or Pending');
+  var fee = Number(svc.amount_inr) || 0;
+  if (st === 'pending') {
+    var dp = op.date_pending ? checkValue_('Billing periods', ['due_date', 'date'], op.date_pending) : svc.start_date;
+    return { status: 'Pending', date_pending: dp };
+  }
+  var amt = op.amount_collected === undefined || op.amount_collected === '' ? fee : checkValue_('Payments', ['amount_inr', 'number'], op.amount_collected);
+  if (!(amt > 0)) fail_('bad_value', 'The amount collected must be more than 0');
+  if (amt > fee) fail_('bad_value', 'The amount collected (' + amt + ') is more than the fee (' + fee + ')');
+  var dc = op.date_collected ? checkValue_('Payments', ['date', 'date'], op.date_collected) : today_();
+  if (dc > today_()) fail_('bad_value', 'The date collected cannot be in the future');
+  var method = op.method && SCHEMA.lists.payment_method.indexOf(op.method) >= 0 ? op.method : 'Other';
+  return { status: 'Collected', date_collected: dc, amount_collected: amt, method: method };
+}
+
+function openingText_(op) {
+  return op.status === 'Collected' ? ', ' + op.amount_collected + ' collected on ' + op.date_collected : ', pending from ' + op.date_pending;
+}
+
+function firstPeriod_(svc) {
+  return readRows_('Billing periods').filter(function (b) { return b.service_id === svc.service_id && b.period_start === svc.start_date; })[0] || null;
+}
+
+function applyOpening_(svc, op) {
+  var b = firstPeriod_(svc);
+  if (b) return applyOpeningTo_(b, op);
+  props_().setProperty('opening_' + svc.service_id, JSON.stringify(op));
+  return null;
+}
+
+function applyStoredOpening_(svc, b) {
+  var key = 'opening_' + svc.service_id, raw = props_().getProperty(key);
+  if (!raw) return;
+  props_().deleteProperty(key);
+  applyOpeningTo_(b, JSON.parse(raw));
+}
+
+function applyOpeningTo_(b, op) {
+  if (op.status === 'Collected') {
+    var pay = buildRecord_('Payments', { billing_id: b.billing_id, amount_inr: op.amount_collected, date: op.date_collected, method: op.method, note: 'Entered with the service' }, SYSTEM_ACTOR);
+    commitCreate_(SYSTEM_ACTOR, 'Payments', pay, 'System');
+  } else if (op.date_pending && op.date_pending !== b.due_date) {
+    systemUpdate_('Billing periods', b.billing_id, { due_date: op.date_pending });
+    refreshBilling_(b.billing_id);
+  }
+  return findRow_('Billing periods', b.billing_id);
 }
 
 /* ---------- screen data: one call per screen, already cut to the caller's role ---------- */

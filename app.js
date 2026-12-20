@@ -60,6 +60,12 @@
   }
   function todayIso() { return new Date(Date.now() + 5.5 * 3600e3).toISOString().slice(0, 10); }
   function addDays(iso, n) { var d = new Date(iso + 'T12:00:00Z'); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); }
+  function addMonthsIso(iso, n) {
+    var y = +iso.slice(0, 4), m = +iso.slice(5, 7) - 1 + n, d = +iso.slice(8, 10);
+    y += Math.floor(m / 12); m = ((m % 12) + 12) % 12;
+    var last = new Date(Date.UTC(y, m + 1, 0)).getUTCDate();
+    return y + '-' + ('0' + (m + 1)).slice(-2) + '-' + ('0' + Math.min(d, last)).slice(-2);
+  }
   function monthAdd(ym, n) { var y = +ym.slice(0, 4), m = +ym.slice(5, 7) - 1 + n; y += Math.floor(m / 12); m = ((m % 12) + 12) % 12; return y + '-' + ('0' + (m + 1)).slice(-2); }
   function monthName(m, long) { return new Date(m + '-15T00:00:00Z').toLocaleDateString('en-IN', { month: long ? 'long' : 'short', timeZone: 'UTC' }) + (long ? ' ' + m.slice(0, 4) : ''); }
   function nice(iso) {
@@ -460,7 +466,13 @@
       });
       v.appendChild(card('Services', list(svc, 'No services yet.'), h('button', { class: 'btn small', onclick: function () { serviceForm(c); } }, '+ Add service')));
 
-      v.appendChild(card('Billing', billingTable(d.billing, c, render)));
+      var tdy = todayIso();
+      var curP = d.billing.filter(function (b) { return b.period_start <= tdy && b.period_end >= tdy; });
+      var allP = sumPeriods(d.billing);
+      v.appendChild(card('Collected and pending', h('div', { class: 'psum-grid' },
+        summaryBlock('Current period', sumPeriods(curP), curP.length ? curP.length + ' service' + (curP.length === 1 ? '' : 's') + ' running now' : 'nothing running today'),
+        summaryBlock('All periods so far', allP, 'Pending here is the Balance due'))));
+      v.appendChild(card('Billing periods', billingTable(d.billing, c, render)));
       v.appendChild(h('div', { class: 'grid two' },
         card('Tasks', list(d.tasks.map(taskRow), 'No tasks.'), h('button', { class: 'btn small', onclick: function () { editRecord('Tasks', null, render, { client_id: c.client_id }); } }, '+ Task')),
         card('Payments', list(d.payments.map(function (p) {
@@ -475,6 +487,31 @@
   }
 
   // Billing periods with status, payment and invoice actions.
+  // Billed / Collected / Pending for one period, with a bar showing how much is in.
+  function billFigures(billed, got, left) {
+    billed = Number(billed) || 0; got = Number(got) || 0; left = Number(left) || 0;
+    return h('div', { class: 'bill-figs num' },
+      h('div', { class: 'bf' }, h('span', { class: 'bf-k' }, 'Billed'), h('span', { class: 'bf-v' }, inr(billed))),
+      h('div', { class: 'bf' }, h('span', { class: 'bf-k' }, 'Collected'), h('span', { class: 'bf-v good' }, inr(got))),
+      h('div', { class: 'bf' }, h('span', { class: 'bf-k' }, 'Pending'), h('span', { class: 'bf-v' + (left ? ' bad' : '') }, inr(left))),
+      h('div', { class: 'bf-bar' }, progress(got, billed)));
+  }
+  // Totals for a set of periods: billed, collected against them, still pending.
+  function sumPeriods(rows) {
+    return rows.filter(function (b) { return b.status !== 'Cancelled'; }).reduce(function (t, b) {
+      t.billed += Number(b.amount_inr) || 0; t.collected += Number(b.received_inr) || 0; t.pending += Number(b.balance_inr) || 0; t.count++; return t;
+    }, { billed: 0, collected: 0, pending: 0, count: 0 });
+  }
+  function summaryBlock(title, t, note) {
+    return h('div', { class: 'psum' },
+      h('div', { class: 'psum-head' }, h('strong', {}, title), note ? h('span', { class: 'muted small' }, note) : ''),
+      h('div', { class: 'psum-figs num' },
+        h('div', {}, h('div', { class: 'bf-k' }, 'Billed'), h('div', { class: 'psum-v' }, inr(t.billed))),
+        h('div', {}, h('div', { class: 'bf-k' }, 'Collected'), h('div', { class: 'psum-v good' }, inr(t.collected))),
+        h('div', {}, h('div', { class: 'bf-k' }, 'Pending'), h('div', { class: 'psum-v' + (t.pending ? ' bad' : '') }, inr(t.pending)))),
+      progress(t.collected, t.billed));
+  }
+
   function billingTable(rows, client, after) {
     if (!rows.length) return h('div', { class: 'empty' }, 'Billing periods appear here automatically from each service.');
     return h('ul', { class: 'list' }, rows.map(function (b) {
@@ -482,7 +519,7 @@
         h('div', { class: 'main' },
           h('div', { class: 't' }, (b.client_name && !client ? b.client_name + ' \u00b7 ' : '') + b.service + (b.campaign ? ' \u00b7 ' + b.campaign : '')),
           h('div', { class: 's' }, nice(b.period_start) + ' to ' + nice(b.period_end) + ' \u00b7 due ' + nice(b.due_date) + (b.invoice_no ? ' \u00b7 ' + b.invoice_no : ''))),
-        h('div', { class: 'bill-amt num' }, h('div', { class: 'strong' }, inr(b.amount_inr)), b.received_inr && b.balance_inr ? h('div', { class: 'tiny muted' }, inr(b.received_inr) + ' received') : '', b.balance_inr && b.received_inr ? h('div', { class: 'tiny bad' }, inr(b.balance_inr) + ' due') : ''),
+        billFigures(b.amount_inr, b.received_inr, b.balance_inr),
         pill(b.status),
         h('div', { class: 'bill-actions' },
           b.balance_inr ? h('button', { class: 'btn small primary', onclick: function () { paymentForm(b, after); } }, 'Record payment') : '',
@@ -551,17 +588,44 @@
     I.start_date = h('input', { type: 'date', value: todayIso() });
     I.end_date = h('input', { type: 'date' });
     var amtLabel = h('span', {}, 'Fee per month (\u20b9)');
-    I.contract_type.addEventListener('change', function () { amtLabel.textContent = 'Fee per ' + ({ Monthly: 'month', Quarterly: 'quarter', 'Six-monthly': 'six months', Yearly: 'year' })[I.contract_type.value] + ' (\u20b9)'; });
+    // Fee status for the first period (handwritten spec: status, date received or date pending, renewal date).
+    I.fee_status = h('select', {}, h('option', { value: 'Pending' }, 'Pending'), h('option', { value: 'Collected' }, 'Collected'));
+    I.date_collected = h('input', { type: 'date', value: todayIso(), max: todayIso() });
+    I.amount_collected = h('input', { type: 'number', inputmode: 'numeric', placeholder: 'Full fee' });
+    I.method = h('select', {}, S.meta.lists.payment_method.map(function (x) { return h('option', { value: x }, x); }));
+    I.date_pending = h('input', { type: 'date', value: todayIso() });
+    var renews = h('div', { class: 'renews num' });
+    var pendingTouched = false;
+    I.date_pending.addEventListener('input', function () { pendingTouched = true; });
+    var sync = function () {
+      var col = I.fee_status.value === 'Collected';
+      [I.date_collected, I.amount_collected, I.method].forEach(function (x) { x.disabled = !col; });
+      I.date_pending.disabled = col;
+      if (!pendingTouched) I.date_pending.value = I.start_date.value;
+      I.amount_collected.placeholder = I.amount_inr.value ? 'Full fee: ' + inr(I.amount_inr.value) : 'Full fee';
+      var months = { Monthly: 1, Quarterly: 3, 'Six-monthly': 6, Yearly: 12 }[I.contract_type.value];
+      renews.textContent = I.start_date.value ? nice(addMonthsIso(I.start_date.value, months)) : '\u2013';
+      amtLabel.textContent = 'Fee per ' + ({ Monthly: 'month', Quarterly: 'quarter', 'Six-monthly': 'six months', Yearly: 'year' })[I.contract_type.value] + ' (\u20b9)';
+    };
+    [I.fee_status, I.contract_type, I.start_date, I.amount_inr].forEach(function (x) { x.addEventListener('change', sync); x.addEventListener('input', sync); });
     var el = h('div', { class: 'svc-block' },
       h('div', { class: 'svc-head' }, h('strong', {}, 'Service ' + n), onRemove ? h('button', { class: 'btn ghost small danger', onclick: function () { el.remove(); onRemove(); } }, 'Remove') : ''),
       h('div', { class: 'field' }, h('span', {}, 'Service (pick one)'), radios),
       h('div', { class: 'two-col' }, fieldWrap('Campaign or property', I.campaign), fieldWrap('Contract', I.contract_type, 'Paid upfront each period')),
       h('div', { class: 'two-col' }, h('label', { class: 'field' }, amtLabel, I.amount_inr), h('div', { class: 'two-col tight' }, fieldWrap('Units each period', I.included_units, 'Creates tasks'), fieldWrap('Unit', I.unit))),
-      h('div', { class: 'two-col' }, fieldWrap('Start (first due date)', I.start_date), fieldWrap('Contract ends', I.end_date, 'Optional')));
+      h('div', { class: 'two-col' }, fieldWrap('Start date', I.start_date, 'The first period starts and falls due here'), h('div', { class: 'field' }, h('span', {}, 'Renews on'), renews, h('small', {}, 'Worked out from the contract'))),
+      h('div', { class: 'fee-status' },
+        h('div', { class: 'two-col' }, fieldWrap('Fee status (first period)', I.fee_status), fieldWrap('Date pending', I.date_pending, 'Only when pending: the date it fell due')),
+        h('div', { class: 'two-col' }, fieldWrap('Date collected', I.date_collected, 'Only when collected'), h('div', { class: 'two-col tight' }, fieldWrap('Amount collected', I.amount_collected, 'Less = part payment'), fieldWrap('Method', I.method)))),
+      fieldWrap('Contract ends', I.end_date, 'Optional'));
+    sync();
     return { el: el, read: function () {
       var picked = radios.querySelector('input:checked');
+      var col = I.fee_status.value === 'Collected';
       return { service: picked ? picked.value : '', campaign: I.campaign.value.trim(), contract_type: I.contract_type.value, amount_inr: I.amount_inr.value,
-        included_units: I.included_units.value, unit: I.included_units.value ? I.unit.value : '', start_date: I.start_date.value, end_date: I.end_date.value };
+        included_units: I.included_units.value, unit: I.included_units.value ? I.unit.value : '', start_date: I.start_date.value, end_date: I.end_date.value,
+        opening: col ? { status: 'Collected', date_collected: I.date_collected.value, amount_collected: I.amount_collected.value, method: I.method.value }
+          : { status: 'Pending', date_pending: I.date_pending.value } };
     } };
   }
 
@@ -587,11 +651,12 @@
       if (!I.name.value.trim()) { toast('Add the client name'); I.name.focus(); return; }
       var svcs = blocks.map(function (b) { return b.read(); }).filter(function (s) { return s.service || s.amount_inr; });
       for (var i = 0; i < svcs.length; i++) if (!svcs[i].service || !(Number(svcs[i].amount_inr) > 0)) { toast('Each service needs a service picked and a fee'); return; }
+      for (var j = 0; j < svcs.length; j++) { var o = svcs[j].opening; if (o.status === 'Collected' && Number(o.amount_collected) > Number(svcs[j].amount_inr)) { toast('Amount collected is more than the fee for ' + svcs[j].service); return; } }
       var rec = { name: I.name.value.trim(), phone: I.phone.value.trim(), contact_name: I.contact_name.value.trim(), city: I.city.value.trim(), industry: I.industry.value.trim() };
       if (I.salesperson && I.salesperson.value) rec.salesperson = I.salesperson.value;
       save.disabled = true; save.textContent = 'Saving\u2026';
       api('create', { table: 'Clients', record: rec }).then(function (c) {
-        return svcs.reduce(function (p, s) { s.client_id = c.client_id; return p.then(function () { return api('create', { table: 'Services', record: s }); }); }, Promise.resolve()).then(function () { return c; });
+        return svcs.reduce(function (p, s) { s.client_id = c.client_id; return p.then(function () { var op = s.opening; delete s.opening; return api('create', { table: 'Services', record: s, opening: op }); }); }, Promise.resolve()).then(function () { return c; });
       }).then(function (c) {
         closeSheet(); toast(c.pending_approval ? 'Sent to an Admin for approval' : 'Added ' + c.name);
         loadMaps().then(function () { go('clients/' + c.client_id); });
@@ -616,7 +681,8 @@
       var s = b.read(); s.client_id = c.client_id;
       if (!s.service || !(Number(s.amount_inr) > 0)) { toast('Pick the service and give its fee'); return; }
       save.disabled = true;
-      api('create', { table: 'Services', record: s }).then(function (res) { closeSheet(); saved(res, 'Service added'); render(); }).catch(function (e) { save.disabled = false; toast(e.message); });
+      var op = s.opening; delete s.opening;
+      api('create', { table: 'Services', record: s, opening: op }).then(function (res) { closeSheet(); saved(res, 'Service added'); render(); }).catch(function (e) { save.disabled = false; toast(e.message); });
     } }, 'Save service');
     openSheet('New service for ' + c.name, [b.el, h('div', { class: 'form-actions' }, h('button', { class: 'btn', onclick: closeSheet }, 'Cancel'), save)]);
   }
@@ -632,10 +698,16 @@
       var d = r[0], T = d.totals; clear(v);
       v.appendChild(h('div', { class: 'tiles five' },
         tile('Collected', inr(T.collected), { tone: 'good', sub: 'payments in ' + monthName(m) }),
-        tile('Pending', inr(T.pending), { sub: 'due this month, in grace' }),
+        tile('In grace', inr(T.pending), { sub: 'due this month, under ' + d.grace_days + ' days late' }),
         tile('Overdue', inr(T.overdue), { tone: T.overdue ? 'alert' : '', sub: 'over ' + d.grace_days + ' days late' }),
         tile('Past overdue', inr(T.past_overdue), { tone: T.past_overdue ? 'alert' : '', sub: 'carried from earlier months' }),
         tile('Collected in ' + m.slice(0, 4), inr(T.collected_year), { tone: 'brand' })));
+      var curRows = d.rows.filter(function (b) { return b.group === 'This month'; }), oldRows = d.rows.filter(function (b) { return b.group !== 'This month'; });
+      var ct = sumPeriods(curRows), ot = sumPeriods(oldRows);
+      v.appendChild(card('Collected and pending', h('div', { class: 'psum-grid' },
+        summaryBlock('Bills due in ' + monthName(m, true), ct, ct.count + ' period' + (ct.count === 1 ? '' : 's')),
+        summaryBlock('Carried forward', ot, 'unpaid from earlier months'),
+        summaryBlock('Total still to collect', { billed: ct.billed + ot.billed, collected: ct.collected + ot.collected, pending: ct.pending + ot.pending }, 'this month plus carried forward'))));
       var bar = h('div', { class: 'toolbar' });
       var q = h('input', { type: 'search', placeholder: 'Search client or service', 'aria-label': 'Search' });
       var st = h('select', { 'aria-label': 'Status' }, h('option', { value: '' }, 'Any status'), ['Past overdue', 'Overdue', 'Partly paid', 'Pending', 'Upcoming', 'Received'].map(function (x) { return h('option', { value: x }, x); }));
@@ -843,7 +915,7 @@
           if (/date$/.test(k)) return nice(String(val));
           return String(val);
         };
-        var fields = Object.keys(r.proposed).filter(function (k) { return r.proposed[k] !== '' && !skip[k]; });
+        var fields = Object.keys(r.proposed).filter(function (k) { return r.proposed[k] !== '' && !skip[k] && k.charAt(0) !== '_'; });
         var diff = h('table', { class: 'diff' }, h('tbody', {}, fields.slice(0, 14).map(function (k) {
           var was = r.current ? r.current[k] : '';
           return h('tr', {}, h('th', {}, label(k)), r.action === 'Update' ? h('td', { class: 'was' }, fmt(k, was)) : '', h('td', {}, fmt(k, r.proposed[k])));

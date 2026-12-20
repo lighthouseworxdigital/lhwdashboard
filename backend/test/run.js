@@ -169,6 +169,37 @@ ok('admin approves and rejects', () => {
   assert.equal(mine.filter(x => x.status === 'Rejected')[0].reason, 'City is right');
 });
 
+ok('fee status on a new service: collected, part collected, pending, and after approval', () => {
+  must(call('create', { table: 'Clients', record: { name: 'Opening Co', salesperson: 'TM-002' } }));
+  const cid = must(call('list', { table: 'Clients', filter: { name: 'Opening Co' } })).rows[0].client_id;
+  const first = sid => must(call('list', { table: 'Billing periods', filter: { service_id: sid } })).rows.sort((a, b) => a.period_start < b.period_start ? -1 : 1)[0];
+  // collected in full
+  let s = must(call('create', { table: 'Services', record: { client_id: cid, service: 'Graphics', amount_inr: 8000, start_date: mStart(0) }, opening: { status: 'Collected', date_collected: t, method: 'UPI' } }));
+  let b = first(s.service_id);
+  assert.equal(b.received_inr, 8000); assert.equal(b.status, 'Received');
+  // part collected
+  s = must(call('create', { table: 'Services', record: { client_id: cid, service: 'Meta ads', amount_inr: 10000, start_date: mStart(0) }, opening: { status: 'Collected', date_collected: t, amount_collected: 4000 } }));
+  b = first(s.service_id); assert.equal(b.received_inr, 4000); assert.equal(b.status, 'Partly paid');
+  // pending with its own date
+  s = must(call('create', { table: 'Services', record: { client_id: cid, service: 'Video reels', amount_inr: 6000, start_date: mStart(0) }, opening: { status: 'Pending', date_pending: C.addDays_(mStart(0), 2) } }));
+  b = first(s.service_id); assert.equal(b.received_inr, 0); assert.equal(b.due_date, C.addDays_(mStart(0), 2));
+  // bad values
+  assert.equal(call('create', { table: 'Services', record: { client_id: cid, service: 'Graphics', amount_inr: 1000, start_date: t }, opening: { status: 'Collected', amount_collected: 5000 } }).error, 'bad_value');
+  assert.equal(call('create', { table: 'Services', record: { client_id: cid, service: 'Graphics', amount_inr: 1000, start_date: t }, opening: { status: 'Maybe' } }).error, 'bad_value');
+  // a start date far ahead: kept until the period exists, then applied
+  s = must(call('create', { table: 'Services', record: { client_id: cid, service: 'Model shoot', amount_inr: 20000, start_date: C.addDays_(t, 40) }, opening: { status: 'Collected', date_collected: t, amount_collected: 5000 } }));
+  assert.equal(first(s.service_id), undefined);
+  assert(env.props['opening_' + s.service_id]);
+  C.generateBilling_(C.addDays_(t, 40), s.service_id);
+  assert.equal(first(s.service_id).received_inr, 5000); assert(!env.props['opening_' + s.service_id]);
+  // salesperson: the status rides on the request and is applied on approval
+  const req = must(call('create', { table: 'Services', record: { client_id: cid, service: 'Leads management', amount_inr: 7000, start_date: mStart(0) }, opening: { status: 'Collected', date_collected: t } }, salesKey));
+  assert(req.pending_approval && /collected/.test(req.summary));
+  must(call('decide', { cr_id: req.cr_id, approve: true }));
+  const sv = must(call('list', { table: 'Services', filter: { service: 'Leads management' } })).rows[0];
+  assert.equal(first(sv.service_id).status, 'Received');
+});
+
 ok('service team: sees tasks, marks delivered, never money', () => {
   assert.equal(call('fees', {}, serviceKey).error, 'forbidden');
   assert.equal(call('list', { table: 'Services' }, serviceKey).error, 'forbidden');
@@ -224,7 +255,8 @@ ok('money values never reach the change log', () => {
 ok('calendar: collected, costs and profit per month', () => {
   const c = must(call('calendar', {}));
   const cur = c.months.find(x => x.month === m);
-  assert.equal(cur.collected, 20000); assert.equal(cur.costs, 4500); assert.equal(cur.profit, 15500);
+  const got = must(call('fees', { month: m })).totals.collected;
+  assert.equal(cur.collected, got); assert.equal(cur.costs, 4500); assert.equal(cur.profit, got - 4500);
   assert(!('costs' in must(call('calendar', {}, salesKey)).months[0]));
 });
 

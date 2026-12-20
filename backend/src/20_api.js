@@ -165,7 +165,12 @@ function apiCreate_(actor, p) {
   if (spec.system || table === 'Billing periods') fail_('forbidden', table + ' is written by the system only');
   return withLock_(function () {
     var rec = buildRecord_(table, p.record, actor);
-    if (isAdmin_(actor)) return viewOf_(actor, table, commitCreate_(actor, table, rec, p._channel));
+    var opening = table === 'Services' ? normOpening_(p.opening || (p.record || {}).opening, rec) : null;
+    if (isAdmin_(actor)) {
+      var made = commitCreate_(actor, table, rec, p._channel);
+      if (opening) applyOpening_(made, opening);
+      return viewOf_(actor, table, made);
+    }
     if (table === 'Reminders') {
       if (rec.owner !== actor.member_id) fail_('forbidden', 'You can add reminders for yourself only');
       if (rec.client_id && isSales_(actor) && !ownsClient_(actor, rec.client_id)) fail_('forbidden', 'That client is not yours');
@@ -181,7 +186,9 @@ function apiCreate_(actor, p) {
     }
     if (['Services', 'Tasks', 'Payments'].indexOf(table) < 0) fail_('forbidden', 'Your role cannot add to ' + table);
     if (!ownsClient_(actor, clientIdOf_(table, rec))) fail_('forbidden', 'That client is not yours');
-    return requestResult_(makeRequest_(actor, table, 'Create', '', rec, summarise_(table, rec), p._channel));
+    var proposed = rec, summary = summarise_(table, rec);
+    if (opening) { proposed = JSON.parse(JSON.stringify(rec)); proposed._opening = opening; summary += openingText_(opening); }
+    return requestResult_(makeRequest_(actor, table, 'Create', '', proposed, summary, p._channel));
   });
 }
 
@@ -450,11 +457,13 @@ function apiDecide_(actor, p) {
     if (approve) {
       if (cr.action === 'Create' && cr.table === 'Clients') {
         result = systemUpdate_('Clients', cr.record_id, { approval: 'Approved' }, p._channel);
+        readRows_('Services').forEach(function (s) { if (s.client_id === cr.record_id) generateBilling_(today_(), s.service_id); });
         log_(actor, p._channel, 'approve', 'Clients', cr.record_id, null, null);
       } else if (cr.action === 'Create') {
         var requester = actorFromMember_(memberById_(cr.requested_by));
         var rec = buildRecord_(cr.table, proposed, requester);
         result = commitCreate_(actor, cr.table, rec, p._channel);
+        if (cr.table === 'Services' && proposed._opening) applyOpening_(result, proposed._opening);
       } else {
         var row = findRow_(cr.table, cr.record_id);
         if (!row) fail_('not_found', cr.table + ' ' + cr.record_id + ' no longer exists');

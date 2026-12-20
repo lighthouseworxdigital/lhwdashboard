@@ -49,7 +49,7 @@ function handleUpdate_(update) {
 
   var member = memberByTelegram_(fromId);
   if (!member) return; // unknown people get no reply
-  var actor = actorFromMember_(member, { finance: member.role === 'Owner' });
+  var actor = actorFromMember_(member);
 
   if (/^\/(start|help)/.test(text)) return tgSend_(chatId, helpText_(actor));
   if (/^\/today/.test(text)) return tgSend_(chatId, briefText_(actor));
@@ -60,9 +60,9 @@ function handleUpdate_(update) {
 function linkOwner_(chatId, fromId, code) {
   var want = props_().getProperty('OWNER_LINK_CODE');
   if (!want || code !== want) return tgSend_(chatId, 'That link code is not valid.');
-  var owner = readRows_('Team').filter(function (m) { return m.role === 'Owner'; })[0];
-  if (!owner) return tgSend_(chatId, 'No Owner row in the Team tab yet. Run setup() first.');
-  var actor = actorFromMember_(owner, { finance: true });
+  var owner = readRows_('Team').filter(function (m) { return normRole_(m.role) === ROLES.ADMIN && m.active === 'Yes'; })[0];
+  if (!owner) return tgSend_(chatId, 'No Admin row in the Team tab yet. Run setup() first.');
+  var actor = actorFromMember_(owner);
   apiUpdate_(actor, { table: 'Team', id: owner.member_id, changes: { telegram_id: String(fromId) }, _channel: 'Telegram' });
   props_().deleteProperty('OWNER_LINK_CODE');
   tgSend_(chatId, 'Linked. Hi ' + owner.name + ', this bot now answers only you (and team members you add).\n\n' + helpText_(actor));
@@ -70,16 +70,18 @@ function linkOwner_(chatId, fromId, code) {
 
 function helpText_(actor) {
   return 'Tell me what happened or ask a question, in plain words. For example:\n' +
-    '- Ruheen\'s 3 reels are done\n- Add 12 posts for Brajeshwar due 2027-01-31, assign to the designer\n' +
-    (isOwner_(actor) ? '- December invoice sent to Swaraj, 20000\n- What is my margin on Puja Prime this month?\n' : '') +
-    '- What is overdue?\n\nCommands: /today for the brief, /reset to start a fresh conversation, /myid for your Telegram ID.';
+    '- Mark 3 reels delivered for Ruheen\n- What is overdue this week?\n' +
+    (seesMoney_(actor) ? '- Ruheen paid 15,000 today by UPI\n- Who has not paid this month?\n- Invoice for Ruheen December\n' : '') +
+    (isAdmin_(actor) ? '- Show approvals waiting\n- What is my profit this year?\n' : '') +
+    (isSales_(actor) ? 'Your changes go to an Admin for approval.\n' : '') +
+    '\nCommands: /today for the brief, /reset to start a fresh conversation, /myid for your Telegram ID.';
 }
 
 function handleCallback_(q) {
   var member = memberByTelegram_(q.from.id);
   tgApi_('answerCallbackQuery', { callback_query_id: q.id });
   if (!member) return;
-  var actor = actorFromMember_(member, { finance: member.role === 'Owner' });
+  var actor = actorFromMember_(member);
   var chatId = q.message.chat.id, parts = String(q.data).split(':'), kind = parts[0], arg = parts[1];
   var clearButtons = function () { tgApi_('editMessageReplyMarkup', { chat_id: chatId, message_id: q.message.message_id, reply_markup: { inline_keyboard: [] } }); };
   try {
@@ -98,16 +100,21 @@ function handleCallback_(q) {
       return tgSend_(chatId, lines.join('\n'));
     }
     if (kind === 'done') {
-      var d = apiUpdate_(actor, { table: 'Deliverables', id: arg, changes: { status: 'Done' }, _channel: 'Telegram' });
-      return tgSend_(chatId, 'Marked done: ' + d.title + ' [' + d.deliverable_id + ']');
+      var d = apiUpdate_(actor, { table: 'Tasks', id: arg, changes: { status: 'Done' }, _channel: 'Telegram' });
+      return tgSend_(chatId, d.pending_approval ? 'Sent for approval: ' + d.summary : 'Marked done: ' + d.title + ' [' + d.task_id + ']');
     }
     if (kind === 'snz') {
-      var table = arg.indexOf('RM-') === 0 ? 'Reminders' : 'Deliverables';
+      var isRem = arg.indexOf('RM-') === 0, table = isRem ? 'Reminders' : 'Tasks', col = isRem ? 'due_date' : 'end_date';
       var cur = apiGet_(actor, { table: table, id: arg });
-      var changes = { due_date: addDays_(today_() > cur.due_date ? today_() : cur.due_date, 1) };
-      if (table === 'Reminders') changes.status = 'Snoozed';
-      apiUpdate_(actor, { table: table, id: arg, changes: changes, _channel: 'Telegram' });
-      return tgSend_(chatId, 'Moved ' + arg + ' to ' + changes.due_date + '.');
+      var changes = {}; changes[col] = addDays_(today_() > cur[col] ? today_() : cur[col], 1);
+      if (isRem) changes.status = 'Snoozed';
+      var res = apiUpdate_(actor, { table: table, id: arg, changes: changes, _channel: 'Telegram' });
+      return tgSend_(chatId, res.pending_approval ? 'Sent for approval: ' + res.summary : 'Moved ' + arg + ' to ' + changes[col] + '.');
+    }
+    if (kind === 'apr' || kind === 'rej') {
+      clearButtons();
+      var r = apiDecide_(actor, { cr_id: arg, approve: kind === 'apr', reason: kind === 'rej' ? 'Rejected on Telegram' : '', _channel: 'Telegram' });
+      return tgSend_(chatId, (kind === 'apr' ? 'Approved ' : 'Rejected ') + arg + ': ' + r.cr.summary);
     }
     if (kind === 'rdone') {
       apiUpdate_(actor, { table: 'Reminders', id: arg, changes: { status: 'Done' }, _channel: 'Telegram' });
@@ -123,42 +130,51 @@ var AGENT_TOOLS = [
     input_schema: { type: 'object', properties: { table: { type: 'string' }, filter: { type: 'object' }, search: { type: 'string' }, limit: { type: 'integer' } }, required: ['table'] } },
   { name: 'get_record', description: 'Get one row by its ID.',
     input_schema: { type: 'object', properties: { table: { type: 'string' }, id: { type: 'string' } }, required: ['table', 'id'] } },
-  { name: 'create_record', description: 'Add a row. Leave the ID out: it is assigned. Use IDs for links (client_id, assigned_to).',
+  { name: 'create_record', description: 'Add a row. Leave the ID out: it is assigned. Use IDs for links (client_id, assigned_to). Billing periods are created automatically from Services; never create them.',
     input_schema: { type: 'object', properties: { table: { type: 'string' }, record: { type: 'object' } }, required: ['table', 'record'] } },
   { name: 'update_record', description: 'Change some columns of one row. Only send the columns that change.',
     input_schema: { type: 'object', properties: { table: { type: 'string' }, id: { type: 'string' }, changes: { type: 'object' } }, required: ['table', 'id', 'changes'] } },
-  { name: 'archive_record', description: 'Archive a row (sets it to Ended, Archived or Cancelled). Nothing is deleted.',
+  { name: 'archive_record', description: 'Archive a row (Ended, Archived or Cancelled). Admin only.',
     input_schema: { type: 'object', properties: { table: { type: 'string' }, id: { type: 'string' } }, required: ['table', 'id'] } },
-  { name: 'delete_record', description: 'Delete a wrongly entered Deliverable or Reminder for good. Only for entries made by mistake; use archive_record for finished or cancelled work.',
+  { name: 'delete_record', description: 'Delete a wrongly entered row for good. Admin only; use archive_record for finished work.',
     input_schema: { type: 'object', properties: { table: { type: 'string' }, id: { type: 'string' } }, required: ['table', 'id'] } },
-  { name: 'record_payment', description: 'Mark a client\'s fee for a month as collected (status Paid) or billed (status Sent). Creates or updates the invoice. Amount defaults to what is still due. Owner only.',
-    input_schema: { type: 'object', properties: { client_id: { type: 'string' }, month: { type: 'string' }, status: { type: 'string', enum: ['Paid', 'Sent'] }, amount_inr: { type: 'number' }, paid_date: { type: 'string' } }, required: ['client_id', 'month'] } },
-  { name: 'fees_calendar', description: 'Fee potential, collected and pending per month for a year, with an optional client or service filter, and the per-client lines for one month.',
-    input_schema: { type: 'object', properties: { year: { type: 'string' }, month: { type: 'string' }, client_id: { type: 'string' }, service_type: { type: 'string' } } } },
-  { name: 'year_report', description: 'Year to date: fees collected, pending, most profitable client, margins per client, work done. Owner only.',
+  { name: 'record_payment', description: 'Record money received against a billing period (find it with client_overview or list_records Billing periods). Amount defaults to the balance; partial payments are fine.',
+    input_schema: { type: 'object', properties: { billing_id: { type: 'string' }, amount_inr: { type: 'number' }, date: { type: 'string' }, method: { type: 'string', enum: ['Bank', 'UPI', 'Cash', 'Other'] }, note: { type: 'string' } }, required: ['billing_id'] } },
+  { name: 'mark_delivered', description: 'Add delivered units to a task (add, default 1) or set the delivered count (delivered_qty).',
+    input_schema: { type: 'object', properties: { task_id: { type: 'string' }, add: { type: 'number' }, delivered_qty: { type: 'number' } }, required: ['task_id'] } },
+  { name: 'fees_month', description: 'Fees for a month (YYYY-MM): collected, pending, overdue, past overdue carried forward, with one row per billing period.',
+    input_schema: { type: 'object', properties: { month: { type: 'string' } } } },
+  { name: 'dashboard', description: 'Year and month collected vs previous, anchor clients, anchor/regular split, by salesperson, profit (Admin), things needing attention.',
     input_schema: { type: 'object', properties: { year: { type: 'string' } } } },
-  { name: 'spend_report', description: 'Where money is spent this year: cost by type, service, person or vendor, client and month. Owner only.',
-    input_schema: { type: 'object', properties: { year: { type: 'string' }, client_id: { type: 'string' } } } },
-  { name: 'today_summary', description: 'Overdue and upcoming deliverables, reminders, renewals and unpaid invoices.',
+  { name: 'client_overview', description: 'One client: services, billing periods with balances, payments, tasks, reminders, pending approvals.',
+    input_schema: { type: 'object', properties: { client_id: { type: 'string' } }, required: ['client_id'] } },
+  { name: 'costs_month', description: 'Admin: costs, collected and profit for a month and the year so far.',
+    input_schema: { type: 'object', properties: { month: { type: 'string' } } } },
+  { name: 'today_summary', description: 'Overdue and upcoming tasks, reminders, renewals in 7 days, overdue fees, approvals waiting.',
     input_schema: { type: 'object', properties: {} } },
-  { name: 'money_summary', description: 'Fees, costs and margin per client and per service for a month (YYYY-MM). Owner only.',
-    input_schema: { type: 'object', properties: { month: { type: 'string' } } } }
+  { name: 'approvals', description: 'Change requests: Admin sees all, a salesperson their own. Filter by status Pending, Approved or Rejected.',
+    input_schema: { type: 'object', properties: { status: { type: 'string' } } } },
+  { name: 'decide_request', description: 'Admin: approve or reject a change request.',
+    input_schema: { type: 'object', properties: { cr_id: { type: 'string' }, approve: { type: 'boolean' }, reason: { type: 'string' } }, required: ['cr_id', 'approve'] } },
+  { name: 'make_invoice', description: 'Make the PDF invoice for a billing period and return its link.',
+    input_schema: { type: 'object', properties: { billing_id: { type: 'string' } }, required: ['billing_id'] } }
 ];
 
-var WRITE_TOOLS = { create_record: 1, update_record: 1, archive_record: 1, delete_record: 1, record_payment: 1 };
+var WRITE_TOOLS = { create_record: 1, update_record: 1, archive_record: 1, delete_record: 1, record_payment: 1, mark_delivered: 1, decide_request: 1, make_invoice: 1 };
 
 function needsConfirm_(tool, input, writesSoFar) {
-  if (!WRITE_TOOLS[tool]) return false;
-  if (tool === 'archive_record' || tool === 'delete_record' || tool === 'record_payment') return true;
+  if (!WRITE_TOOLS[tool] || tool === 'mark_delivered') return false;
+  if (tool === 'archive_record' || tool === 'delete_record' || tool === 'record_payment' || tool === 'decide_request') return true;
+  if (tool === 'make_invoice') return false;
   try { if (isFinance_(input.table)) return true; } catch (e) { return true; }
-  if (input.table === 'Team' || input.table === 'Clients' && tool === 'update_record' && input.changes && input.changes.status) return true;
+  if (input.table === 'Team' || input.table === 'Clients' && tool === 'update_record' && input.changes && (input.changes.status || input.changes.salesperson)) return true;
   return writesSoFar >= 5;
 }
 
 function runTool_(actor, tool, input, confirmed) {
   input = input || {};
   var p = { table: input.table, id: input.id, record: input.record, changes: input.changes, filter: input.filter,
-    search: input.search, limit: input.limit || 50, month: input.month, _channel: 'Telegram' };
+    search: input.search, limit: input.limit || 50, _channel: 'Telegram' };
   switch (tool) {
     case 'list_records': return apiList_(actor, p);
     case 'get_record': return apiGet_(actor, p);
@@ -166,12 +182,16 @@ function runTool_(actor, tool, input, confirmed) {
     case 'update_record': return apiUpdate_(actor, p);
     case 'archive_record': return apiArchive_(actor, p);
     case 'delete_record': return apiDelete_(actor, p);
-    case 'record_payment': return apiRecordPayment_(actor, { client_id: input.client_id, month: input.month, status: input.status, amount_inr: input.amount_inr, paid_date: input.paid_date, _channel: 'Telegram' });
-    case 'fees_calendar': return apiFeesCalendar_(actor, { year: input.year, month: input.month, client_id: input.client_id, service_type: input.service_type });
-    case 'year_report': return apiReports_(actor, { year: input.year });
-    case 'spend_report': return apiSpend_(actor, { year: input.year, client_id: input.client_id });
-    case 'today_summary': return apiSummary_(actor, p);
-    case 'money_summary': return apiFinanceSummary_(actor, p);
+    case 'record_payment': return apiRecordPayment_(actor, { billing_id: input.billing_id, amount_inr: input.amount_inr, date: input.date, method: input.method, note: input.note, _channel: 'Telegram' });
+    case 'mark_delivered': return apiDeliver_(actor, { task_id: input.task_id, add: input.add, delivered_qty: input.delivered_qty, _channel: 'Telegram' });
+    case 'fees_month': return apiFees_(actor, { month: input.month });
+    case 'dashboard': return apiDashboard_(actor, { year: input.year });
+    case 'client_overview': return apiClient_(actor, { client_id: input.client_id });
+    case 'costs_month': return apiCosts_(actor, { month: input.month });
+    case 'today_summary': return apiSummary_(actor, {});
+    case 'approvals': return apiApprovals_(actor, { status: input.status });
+    case 'decide_request': return apiDecide_(actor, { cr_id: input.cr_id, approve: input.approve, reason: input.reason, _channel: 'Telegram' });
+    case 'make_invoice': return apiInvoice_(actor, { billing_id: input.billing_id, _channel: 'Telegram' });
   }
   fail_('unknown_tool', tool);
 }
@@ -181,44 +201,47 @@ function describeOp_(tool, input) {
   if (tool === 'update_record') return 'Change ' + input.table + ' ' + input.id + ': ' + JSON.stringify(input.changes);
   if (tool === 'archive_record') return 'Archive ' + input.table + ' ' + input.id;
   if (tool === 'delete_record') return 'DELETE ' + input.table + ' ' + input.id + ' (permanent)';
-  if (tool === 'record_payment') return 'Mark ' + input.client_id + ' ' + input.month + ' as ' + (input.status === 'Sent' ? 'billed' : 'collected') + (input.amount_inr ? ' for ' + inr_(input.amount_inr) : '');
+  if (tool === 'record_payment') return 'Record payment' + (input.amount_inr ? ' of ' + inr_(input.amount_inr) : ' of the full balance') + ' for ' + input.billing_id + (input.date ? ' on ' + input.date : '');
+  if (tool === 'decide_request') return (input.approve ? 'Approve ' : 'Reject ') + input.cr_id;
   return tool;
 }
 
 function describeResult_(tool, rec) {
   if (!rec || typeof rec !== 'object') return String(rec);
+  if (rec.pending_approval) return 'sent for approval (' + rec.cr_id + '): ' + rec.summary;
   var keys = Object.keys(rec);
-  return keys.slice(0, 5).map(function (k) { return k + '=' + rec[k]; }).join(', ');
+  return keys.slice(0, 5).map(function (k) { return k + '=' + (typeof rec[k] === 'object' ? JSON.stringify(rec[k]).slice(0, 80) : rec[k]); }).join(', ');
 }
 
 function agentSystem_(actor) {
   var tables = [];
   for (var book in SCHEMA.books) for (var t in SCHEMA.books[book]) {
     if (!canRead_(actor, t)) continue;
-    tables.push(t + ' (' + book + '): ' + SCHEMA.books[book][t].columns.map(function (c) { return c[0] + ':' + c[1]; }).join(', '));
+    tables.push(t + ': ' + SCHEMA.books[book][t].columns.map(function (c) { return c[0] + ':' + c[1]; }).join(', '));
   }
   var lists = Object.keys(SCHEMA.lists).map(function (k) { return k + ' = ' + SCHEMA.lists[k].join(' | '); });
-  var clients = readRows_('Clients').filter(function (c) { return c.status !== 'Ended'; })
-    .map(function (c) { return c.client_id + ' ' + c.name + ' (' + c.status + ')'; });
-  var projects = readRows_('Projects').filter(function (p) { return p.status !== 'Ended'; })
-    .map(function (p) { return p.project_id + ' ' + p.name + ' -> ' + p.client_id; });
+  var vis = visibleClientIds_(actor);
+  var clients = Object.keys(vis).filter(function (id) { return vis[id].status !== 'Ended'; })
+    .map(function (id) { return id + ' ' + vis[id].name + (vis[id].approval === 'Awaiting' ? ' (awaiting approval)' : ''); });
   var team = readRows_('Team').filter(function (m) { return m.active === 'Yes'; })
-    .map(function (m) { return m.member_id + ' ' + m.name + ' (' + (m.job || m.role) + ')'; });
+    .map(function (m) { return m.member_id + ' ' + m.name + ' (' + normRole_(m.role) + (m.job ? ', ' + m.job : '') + ')'; });
   return [
     'You are the operations assistant for Lighthouseworx Digital, a marketing agency in India run by Anurag.',
     'You talk to ' + actor.name + ' (' + actor.member_id + ', role ' + actor.role + ') on Telegram. Today is ' + today_() + ' (IST).',
     'You read and change the agency\'s records only through the tools. Never invent figures, IDs or dates; look them up.',
-    'Turn what the person says into record changes. Match clients and projects by name to their IDs below. ',
-    'Relative dates ("Friday", "end of month") become YYYY-MM-DD. Amounts are whole rupees. "Done" means status Done.',
-    'If a name matches more than one record, or a needed detail is missing, ask one short question instead of guessing.',
-    'Some changes (money, archiving, team, many changes at once) are held for a Yes tap; the tool result will say so. Tell the person briefly what is waiting.',
+    'How the records work: a client has one Services row per service (fee per period, paid upfront; Monthly, Quarterly, Six-monthly or Yearly).',
+    'Billing periods are created automatically before each due date; money received is a Payment against a billing period (record_payment), partial payments allowed.',
+    'Tasks have package_qty and delivered_qty; pending = package - delivered; use mark_delivered for "3 reels delivered".',
+    isSales_(actor) ? 'This person is a Salesperson: their creates and edits become change requests for an Admin; tell them it is sent for approval.' : '',
+    isService_(actor) ? 'This person is on the Service Team: they see tasks only (no money) and can mark work delivered.' : '',
+    'Relative dates become YYYY-MM-DD. Amounts are whole rupees. If a name matches more than one record, or a detail is missing, ask one short question.',
+    'Some changes (money, archiving, team, many at once) are held for a Yes tap; the tool result will say so. Tell the person briefly what is waiting.',
     'Reply in short plain text for a phone screen: what you changed (with IDs) or the answer. No markdown tables, no headings.',
     'Tables and columns you can use:', tables.join('\n'),
     'Allowed values:', lists.join('\n'),
     'Clients: ' + (clients.join('; ') || 'none yet'),
-    'Projects: ' + (projects.join('; ') || 'none yet'),
     'Team: ' + (team.join('; ') || 'none yet')
-  ].join('\n');
+  ].filter(function (x) { return x; }).join('\n');
 }
 
 function claude_(system, messages) {

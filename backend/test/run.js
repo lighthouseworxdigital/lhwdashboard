@@ -2,170 +2,268 @@ const assert = require('assert');
 const { load } = require('./harness');
 
 let pass = 0;
-function ok(name, fn) { try { fn(); pass++; console.log('ok  ' + name); } catch (e) { console.log('FAIL ' + name + '\n   ' + (e.stack || e).split('\n').slice(0, 3).join('\n   ')); process.exitCode = 1; } }
+function ok(name, fn) { try { fn(); pass++; console.log('ok  ' + name); } catch (e) { console.log('FAIL ' + name + '\n   ' + (e.stack || e).split('\n').slice(0, 4).join('\n   ')); process.exitCode = 1; } }
 
 const env = load({
   claude: [
-    // turn 1: look up deliverables, then mark one done and try an invoice change (held)
-    { stop_reason: 'tool_use', content: [
-      { type: 'text', text: 'Checking.' },
-      { type: 'tool_use', id: 't1', name: 'update_record', input: { table: 'Deliverables', id: 'DL-0001', changes: { status: 'Done' } } },
-      { type: 'tool_use', id: 't2', name: 'create_record', input: { table: 'Invoices', record: { client_id: 'CL-001', period: '2026-12', amount_inr: 20000, status: 'Sent', issued_date: '2026-12-20', due_date: '2026-12-27' } } }
-    ] },
-    { stop_reason: 'end_turn', content: [{ type: 'text', text: 'Marked DL-0001 done. Invoice is waiting for your OK.' }] }
+    // Telegram turn: mark a task delivered (runs now) and record a payment (held for Yes)
+    body => ({ stop_reason: 'tool_use', content: [
+      { type: 'text', text: 'On it.' },
+      { type: 'tool_use', id: 't1', name: 'mark_delivered', input: { task_id: 'TK-0001', add: 2 } },
+      { type: 'tool_use', id: 't2', name: 'record_payment', input: { billing_id: env.tgBilling, amount_inr: 5000, method: 'UPI' } }
+    ] }),
+    { stop_reason: 'end_turn', content: [{ type: 'text', text: 'Marked 2 delivered. The payment is waiting for your OK.' }] }
   ]
 });
 const C = env.ctx;
 env.props.TELEGRAM_TOKEN = 't';
 const out = r => JSON.parse(r.s);
-let ownerKey;
+const t = C.today_(), m = t.slice(0, 7);
+const mStart = (n) => C.monthAdd_(m, n) + '-01';
+let adminKey, salesKey, serviceKey, sales2Key;
 
-ok('setup creates owner and key', () => {
-  const logs = []; const orig = console.log; console.log = m => logs.push(m);
+ok('setup creates the Admin and a key', () => {
+  const logs = []; const orig = console.log; console.log = x => logs.push(x);
   C.setup(); console.log = orig;
-  const line = logs.find(l => /OWNER ACCESS KEY/.test(l));
-  ownerKey = line.split(': ').pop();
-  assert(ownerKey.length >= 40);
-  assert.equal(env.ops.sheets.Team.grid[1][0], 'TM-001');
+  adminKey = logs.find(l => /OWNER ACCESS KEY/.test(l)).split(': ').pop();
+  assert(adminKey.length >= 40);
+  assert.deepEqual(env.ops.sheets.Team.grid[1].slice(0, 3), ['TM-001', 'Anurag', 'Admin']);
 });
 
-const call = (action, params, key = ownerKey) => out(C.doPost({ postData: { contents: JSON.stringify({ key, action, params, channel: 'App' }) }, parameter: {} }));
+const call = (action, params, key = adminKey) => out(C.doPost({ postData: { contents: JSON.stringify({ key, action, params, channel: 'App' }) }, parameter: {} }));
+const must = r => { assert(r.ok, JSON.stringify(r)); return r.data; };
 
-ok('whoami', () => { const r = call('whoami', {}); assert(r.ok, JSON.stringify(r)); assert.equal(r.data.role, 'Owner'); });
-ok('bad key refused', () => { const r = call('whoami', {}, 'x'.repeat(40)); assert(!r.ok); assert.equal(r.error, 'unauthorized'); });
-
-ok('create client, project, team, rates, contract', () => {
-  let r = call('create', { table: 'Clients', record: { name: 'Ruheen Developers', status: 'Active', industry: 'Real estate', city: 'Jaipur', start_date: '2026-10-01' } });
-  assert(r.ok, JSON.stringify(r)); assert.equal(r.data.client_id, 'CL-001');
-  r = call('create', { table: 'Clients', record: { name: 'Brajeshwar Builders' } }); assert.equal(r.data.client_id, 'CL-002'); assert.equal(r.data.status, 'Active');
-  r = call('create', { table: 'Team', record: { name: 'Designer', job: 'Graphic designer', role: 'Contributor', telegram_id: '555' } }); assert.equal(r.data.member_id, 'TM-002');
-  r = call('create', { table: 'Cost rates', record: { service_type: 'Graphics', unit: 'post', cost_inr: 300, effective_from: '2026-01-01' } }); assert(r.ok, JSON.stringify(r));
-  r = call('create', { table: 'Cost rates', record: { service_type: 'Video', unit: 'reel', cost_inr: 1500, effective_from: '2026-01-01' } }); assert(r.ok);
-  r = call('create', { table: 'Cost rates', record: { service_type: 'Other', unit: 'month', cost_inr: 15000, effective_from: '2026-01-01' } }); assert(r.ok);
-  r = call('create', { table: 'Contracts', record: { client_id: 'CL-001', service_type: 'Organic', monthly_fee_inr: '20,000', start_date: '2026-10-01', renewal_date: '2027-01-05' } });
-  assert(r.ok, JSON.stringify(r)); assert.equal(r.data.monthly_fee_inr, 20000);
-  r = call('create', { table: 'Contracts', record: { client_id: 'CL-002', service_type: 'Meta ads', monthly_fee_inr: 5000, start_date: '2026-11-01', renewal_date: '2027-05-01' } }); assert(r.ok);
+ok('date helpers', () => {
+  assert.equal(C.addMonths_('2026-01-31', 1), '2026-02-28');
+  assert.equal(C.addMonths_('2026-11-15', 3), '2027-02-15');
+  assert.equal(C.monthAdd_('2026-01', -1), '2025-12');
 });
 
-ok('validation errors are clear', () => {
-  let r = call('create', { table: 'Deliverables', record: { client_id: 'CL-009', title: 'x' } }); assert.equal(r.error, 'bad_ref');
-  r = call('create', { table: 'Deliverables', record: { client_id: 'CL-001', title: 'x', due_date: '20/12/2026' } }); assert.equal(r.error, 'bad_value');
-  r = call('create', { table: 'Deliverables', record: { client_id: 'CL-001', title: 'x', service_type: 'graphix' } }); assert.equal(r.error, 'bad_value');
-  r = call('create', { table: 'Change log', record: {} }); assert.equal(r.error, 'forbidden');
+ok('team, roles and keys', () => {
+  assert.equal(must(call('whoami', {})).role, 'Admin');
+  assert.equal(call('whoami', {}, 'x'.repeat(40)).error, 'unauthorized');
+  must(call('create', { table: 'Team', record: { name: 'Riya', role: 'Salesperson', telegram_id: '555' } }));
+  must(call('create', { table: 'Team', record: { name: 'Dev', role: 'Service Team', job: 'Designer', telegram_id: '666' } }));
+  must(call('create', { table: 'Team', record: { name: 'Karan', role: 'Salesperson' } }));
+  salesKey = must(call('create_key', { member_id: 'TM-002' })).key;
+  serviceKey = must(call('create_key', { member_id: 'TM-003' })).key;
+  sales2Key = must(call('create_key', { member_id: 'TM-004' })).key;
+  assert.equal(must(call('whoami', {}, salesKey)).role, 'Salesperson');
+  assert.equal(call('create_key', { member_id: 'TM-002' }, salesKey).error, 'forbidden');
 });
 
-ok('deliverables + done date', () => {
-  let r = call('create', { table: 'Deliverables', record: { client_id: 'CL-001', service_type: 'graphics', title: 'Dec posts', quantity: 12, due_date: '2026-12-18', assigned_to: 'TM-002' } });
-  assert(r.ok, JSON.stringify(r)); assert.equal(r.data.service_type, 'Graphics'); assert.equal(r.data.status, 'Planned');
-  r = call('create', { table: 'Deliverables', record: { client_id: 'CL-001', service_type: 'Video', title: 'Reel 1', quantity: 2, due_date: '2026-12-22', assigned_to: 'TM-001' } }); assert.equal(r.data.deliverable_id, 'DL-0002');
-  r = call('update', { table: 'Deliverables', id: 'DL-0002', changes: { status: 'Done' } }); assert(r.data.done_date && r.data.done_date.length === 10);
-  // assignment ping went to the designer
-  assert(env.sent.some(s => s.body.chat_id === '555' && /New for you/.test(s.body.text)));
+ok('services create billing history, tasks and move next_due_date', () => {
+  must(call('create', { table: 'Clients', record: { name: 'Ruheen Developers', phone: '9800000001', salesperson: 'TM-002', city: 'Jaipur' } }));
+  const sv = must(call('create', { table: 'Services', record: { client_id: 'CL-001', service: 'organic branding', contract_type: 'Monthly', amount_inr: '20,000', included_units: 12, unit: 'post', start_date: mStart(-3) } }));
+  assert.equal(sv.service, 'Organic branding');
+  const bp = env.fin.sheets['Billing periods'].grid.slice(1).filter(r => r && r[1] === 'SV-001');
+  const expect = (C.addDays_(t, 7) >= mStart(1)) ? 5 : 4; // 3 past months + this month (+ next if within 7 days)
+  assert.equal(bp.length, expect);
+  const svc = must(call('get', { table: 'Services', id: 'SV-001' }));
+  assert.equal(svc.next_due_date, mStart(expect - 3));
+  const tasks = must(call('list', { table: 'Tasks', filter: { service_id: 'SV-001' } }));
+  assert.equal(tasks.count, expect); assert.equal(tasks.rows[0].package_qty, 12);
+  must(call('create', { table: 'Services', record: { client_id: 'CL-001', service: 'Meta ads', contract_type: 'Quarterly', amount_inr: 30000, start_date: mStart(-3) } }));
+  const q = env.fin.sheets['Billing periods'].grid.slice(1).filter(r => r && r[1] === 'SV-002');
+  assert.equal(q.length, 2); assert.equal(q[0][4], C.addDays_(mStart(0), -1));
 });
 
-ok('contributor key: own items only, no money', () => {
-  const k = call('create_key', { member_id: 'TM-002' }); assert(k.ok, JSON.stringify(k));
-  const dk = k.data.key;
-  let r = call('list', { table: 'Contracts' }, dk); assert.equal(r.error, 'forbidden');
-  r = call('summary', {}, dk); assert(r.ok); assert(!('renewals' in r.data));
-  r = call('update', { table: 'Deliverables', id: 'DL-0001', changes: { status: 'In progress' } }, dk); assert(r.ok, JSON.stringify(r));
-  r = call('update', { table: 'Deliverables', id: 'DL-0002', changes: { status: 'Review' } }, dk); assert.equal(r.error, 'forbidden');
-  r = call('update', { table: 'Deliverables', id: 'DL-0001', changes: { assigned_to: 'TM-001' } }, dk); assert.equal(r.error, 'forbidden');
-  r = call('list', { table: 'Team' }, dk); assert(!('telegram_id' in r.data.rows[0]));
-  r = call('archive', { table: 'Deliverables', id: 'DL-0001' }, dk); assert.equal(r.error, 'forbidden');
-  r = call('create', { table: 'Deliverables', record: { client_id: 'CL-002', title: 'Ad creative', service_type: 'Graphics' } }, dk);
-  assert(r.ok, JSON.stringify(r)); assert.equal(r.data.assigned_to, 'TM-002');
-  const keys = call('list_keys', {}); assert.equal(keys.data.length, 2);
-  r = call('revoke_key', { key_id: keys.data.find(x => x.member_id === 'TM-002').key_id }); assert(r.ok);
-  r = call('whoami', {}, dk); assert.equal(r.error, 'unauthorized');
+ok('billing stages follow the due date and grace period', () => {
+  const st = d => C.billingStage_({ due_date: '2026-12-01' }, d);
+  assert.equal(st('2026-11-28'), 'Upcoming'); assert.equal(st('2026-12-01'), 'Pending'); assert.equal(st('2026-12-08'), 'Pending');
+  assert.equal(st('2026-12-09'), 'Overdue'); assert.equal(st('2027-01-02'), 'Past overdue');
+  assert.equal(C.billingStatus_({ due_date: '2026-12-01', amount_inr: 100, received_inr: 40 }, '2026-12-20'), 'Partly paid');
+  assert.equal(C.billingStatus_({ due_date: '2026-12-01', amount_inr: 100, received_inr: 100 }, '2026-12-20'), 'Received');
 });
 
-ok('delete: admin only, logged with full row', () => {
-  const tmp = call('create', { table: 'Deliverables', record: { client_id: 'CL-002', title: 'Typo entry', service_type: 'Graphics' } }).data.deliverable_id;
-  let r = call('delete', { table: 'Contracts', id: 'CT-001' }); assert.equal(r.error, 'not_deletable');
-  const k = call('create_key', { member_id: 'TM-002' }).data.key;
-  r = call('delete', { table: 'Deliverables', id: tmp }, k); assert.equal(r.error, 'forbidden');
-  r = call('delete', { table: 'Deliverables', id: tmp }); assert(r.ok, JSON.stringify(r));
-  r = call('get', { table: 'Deliverables', id: tmp }); assert.equal(r.error, 'not_found');
+ok('partial payments, then paid in full', () => {
+  const fees = must(call('fees', { month: m }));
+  const cur = fees.rows.find(r => r.service_id === 'SV-001' && r.group === 'This month');
+  assert(cur, 'current month period listed');
+  let p = must(call('record_payment', { billing_id: cur.billing_id, amount_inr: 8000, method: 'UPI' }));
+  assert.equal(p.client_id, 'CL-001');
+  let b = must(call('get', { table: 'Billing periods', id: cur.billing_id }));
+  assert.equal(b.received_inr, 8000); assert.equal(b.status, 'Partly paid');
+  must(call('record_payment', { billing_id: cur.billing_id }));   // the rest, by default
+  b = must(call('get', { table: 'Billing periods', id: cur.billing_id }));
+  assert.equal(b.received_inr, 20000); assert.equal(b.status, 'Received');
+  const f2 = must(call('fees', { month: m }));
+  assert.equal(f2.totals.collected, 20000);
+  assert(f2.totals.past_overdue >= 60000, 'three unpaid past months carried forward');
+  assert(f2.rows.some(r => r.group === 'Carried forward' && r.status === 'Past overdue'));
+  assert.equal(call('record_payment', { billing_id: cur.billing_id, amount_inr: 0 }).error, 'bad_value');
+});
+
+ok('anchor clients: monthly value of 10,000 or more', () => {
+  must(call('create', { table: 'Clients', record: { name: 'Small Co', salesperson: 'TM-004' } }));
+  must(call('create', { table: 'Services', record: { client_id: 'CL-002', service: 'Graphics', amount_inr: 5000, start_date: mStart(0) } }));
+  must(call('create', { table: 'Clients', record: { name: 'Quarter Co', salesperson: 'TM-004' } }));
+  must(call('create', { table: 'Services', record: { client_id: 'CL-003', service: 'Video reels', contract_type: 'Quarterly', amount_inr: 30000, start_date: mStart(0) } }));
+  const cl = must(call('clients', {})).rows;
+  const by = id => cl.find(c => c.client_id === id);
+  assert.equal(by('CL-001').monthly_value, 30000); assert(by('CL-001').anchor);
+  assert.equal(by('CL-002').anchor, false); assert.equal(by('CL-003').monthly_value, 10000); assert(by('CL-003').anchor);
+  const d = must(call('dashboard', {}));
+  assert.equal(d.anchors.length, 2); assert.equal(d.split.regular.count, 1);
+  assert(d.by_salesperson.some(s => s.name === 'Riya' && s.collected_ytd >= 20000 || s.name === 'Riya' && t.slice(0, 4) !== mStart(0).slice(0, 4)));
+  assert(d.profit && 'year_profit' in d.profit);
+});
+
+ok('costs: one-time, monthly repeat and yearly spread', () => {
+  const y = { amount_inr: 24000, billing_cycle: 'Yearly', bill_date: '2026-04-10', repeat: 'No' };
+  assert.equal(C.costInMonth_(y, '2026-03'), 0); assert.equal(C.costInMonth_(y, '2026-04'), 2000); assert.equal(C.costInMonth_(y, '2027-03'), 2000); assert.equal(C.costInMonth_(y, '2027-04'), 0);
+  const mo = { amount_inr: 1000, billing_cycle: 'Monthly', bill_date: '2026-01-05', repeat: 'Yes', end_date: '2026-06-30' };
+  assert.equal(C.costInMonth_(mo, '2026-06'), 1000); assert.equal(C.costInMonth_(mo, '2026-07'), 0);
+  must(call('create', { table: 'Costs', record: { particular: 'Canva Pro', category: 'Software', amount_inr: 12000, billing_cycle: 'Yearly', bill_date: mStart(0) } }));
+  must(call('create', { table: 'Costs', record: { particular: 'Drone', amount_inr: 3500, bill_date: t } }));
+  const c = must(call('costs', { month: m }));
+  assert.equal(c.totals.month_costs, 4500);
+  assert.equal(c.totals.month_profit, 20000 - 4500);
+  assert.equal(c.rows.find(r => r.particular === 'Canva Pro').monthly_share, 1000);
+});
+
+ok('salesperson: own clients only, changes wait for approval', () => {
+  let r = must(call('clients', {}, salesKey));
+  assert.deepEqual(r.rows.map(x => x.client_id), ['CL-001']);
+  assert.equal(call('get', { table: 'Clients', id: 'CL-002' }, salesKey).error, 'not_found');
+  assert.equal(call('costs', {}, salesKey).error, 'forbidden');
+  assert.equal(call('list', { table: 'Costs' }, salesKey).error, 'forbidden');
+  assert.equal(call('delete', { table: 'Tasks', id: 'TK-0001' }, salesKey).error, 'forbidden');
+  // new client: written as Awaiting, outside totals, with a change request
+  const nc = must(call('create', { table: 'Clients', record: { name: 'Tulsi Ayurveda', salesperson: 'TM-004' } }, salesKey));
+  assert.equal(nc.salesperson, 'TM-002'); assert.equal(nc.approval, 'Awaiting'); assert(nc.pending_approval);
+  // a service for it is only a request
+  const before = env.fin.sheets.Services.getLastRow();
+  const req = must(call('create', { table: 'Services', record: { client_id: nc.client_id, service: 'Meta ads', amount_inr: 15000, start_date: mStart(0) } }, salesKey));
+  assert(req.pending_approval); assert.equal(env.fin.sheets.Services.getLastRow(), before);
+  // editing an own client is a request; someone else's client is refused
+  const ed = must(call('update', { table: 'Clients', id: 'CL-001', changes: { city: 'Ajmer' } }, salesKey));
+  assert(ed.pending_approval); assert.equal(must(call('get', { table: 'Clients', id: 'CL-001' })).city, 'Jaipur');
+  assert.equal(call('update', { table: 'Clients', id: 'CL-002', changes: { city: 'X' } }, salesKey).error, 'not_found');
+  assert.equal(call('update', { table: 'Clients', id: 'CL-001', changes: { salesperson: 'TM-004' } }, salesKey).error, 'forbidden');
+  // invalid values are caught at request time
+  assert.equal(call('create', { table: 'Services', record: { client_id: 'CL-001', service: 'Nope', amount_inr: 1 } }, salesKey).error, 'bad_value');
+  // the other salesperson sees none of it
+  assert.equal(must(call('approvals', {}, sales2Key)).length, 0);
+  assert.deepEqual(must(call('clients', {}, sales2Key)).rows.map(x => x.client_id).sort(), ['CL-002', 'CL-003']);
+  // admin sees three pending requests; the awaiting client is outside dashboard totals
+  const pend = must(call('approvals', { status: 'Pending' }));
+  assert.equal(pend.length, 3);
+  assert(!must(call('dashboard', {})).anchors.some(a => a.client_id === nc.client_id));
+});
+
+ok('admin approves and rejects', () => {
+  const pend = must(call('approvals', { status: 'Pending' }));
+  const byTable = tb => pend.find(p => p.table === tb && p.action === 'Create');
+  assert.equal(call('decide', { cr_id: byTable('Clients').cr_id, approve: true }, salesKey).error, 'forbidden');
+  must(call('decide', { cr_id: byTable('Clients').cr_id, approve: true }));
+  assert.equal(must(call('get', { table: 'Clients', id: 'CL-004' })).approval, 'Approved');
+  must(call('decide', { cr_id: byTable('Services').cr_id, approve: true }));
+  const sv = must(call('list', { table: 'Services', filter: { client_id: 'CL-004' } }));
+  assert.equal(sv.count, 1);
+  assert(must(call('list', { table: 'Billing periods', filter: { client_id: 'CL-004' } })).count >= 1, 'billing generated once approved');
+  const rej = must(call('decide', { cr_id: pend.find(p => p.action === 'Update').cr_id, approve: false, reason: 'City is right' }));
+  assert.equal(rej.cr.status, 'Rejected'); assert.equal(must(call('get', { table: 'Clients', id: 'CL-001' })).city, 'Jaipur');
+  assert.equal(call('decide', { cr_id: rej.cr.cr_id, approve: true }).error, 'already_decided');
+  const mine = must(call('approvals', {}, salesKey));
+  assert.equal(mine.filter(x => x.status === 'Rejected')[0].reason, 'City is right');
+});
+
+ok('service team: sees tasks, marks delivered, never money', () => {
+  assert.equal(call('fees', {}, serviceKey).error, 'forbidden');
+  assert.equal(call('list', { table: 'Services' }, serviceKey).error, 'forbidden');
+  const cl = must(call('list', { table: 'Clients' }, serviceKey));
+  assert(!('salesperson' in cl.rows[0]) && !('phone' in cl.rows[0]));
+  const tasks = must(call('tasks', {}, serviceKey));
+  assert(tasks.count > 0);
+  const open = tasks.rows.find(x => x.status === 'Open');
+  let r = must(call('deliver', { task_id: open.task_id }, serviceKey));
+  assert.equal(r.delivered_qty, 1);
+  assert.equal(call('update', { table: 'Tasks', id: open.task_id, changes: { title: 'x' } }, serviceKey).error, 'forbidden');
+  assert.equal(call('deliver', { task_id: open.task_id, delivered_qty: 99 }, serviceKey).error, 'bad_value');
+  r = must(call('deliver', { task_id: open.task_id, delivered_qty: open.package_qty }, serviceKey));
+  assert.equal(r.status, 'Done');
+  const d = must(call('dashboard', {}, serviceKey));
+  assert(!('year_tracker' in d) && 'tasks' in d);
+  const sd = must(call('dashboard', {}, salesKey));
+  assert(sd.year_tracker && !sd.profit && !sd.by_salesperson);
+});
+
+ok('invoices: LWX/yyyy/mm/001, one per client and month, stable number', () => {
+  const ym = t.slice(0, 4) + '/' + t.slice(5, 7);
+  const bp = must(call('list', { table: 'Billing periods', filter: { client_id: 'CL-001' } })).rows.filter(b => b.due_date.slice(0, 7) === mStart(-3).slice(0, 7));
+  assert.equal(bp.length, 2, 'organic + meta ads due the same month');
+  const inv = must(call('invoice', { billing_id: bp[0].billing_id }));
+  assert.equal(inv.invoice_no, 'LWX/' + ym + '/001'); assert.equal(inv.total_inr, 50000);
+  assert(inv.pdf_base64 && inv.file_url.indexOf('Invoices') > 0);
+  assert.equal(must(call('get', { table: 'Billing periods', id: bp[1].billing_id })).invoice_no, inv.invoice_no);
+  assert.equal(must(call('invoice', { billing_id: bp[1].billing_id })).invoice_no, inv.invoice_no);
+  const other = must(call('list', { table: 'Billing periods', filter: { client_id: 'CL-002' } })).rows[0];
+  assert.equal(must(call('invoice', { billing_id: other.billing_id })).invoice_no, 'LWX/' + ym + '/002');
+  assert.equal(call('invoice', { billing_id: other.billing_id }, salesKey).error, 'not_found');
+  const html = env.files[0].html;
+  assert(/Organic branding/.test(html) && /Meta ads/.test(html) && /INVOICE/.test(html) && !/GST/.test(html));
+});
+
+ok('delete: admin only, blocked while in use, logged in full', () => {
+  assert.equal(call('delete', { table: 'Clients', id: 'CL-001' }).error, 'in_use');
+  const rm = must(call('create', { table: 'Reminders', record: { client_id: 'CL-001', text: 'Typo', due_date: t } }));
+  assert.equal(call('delete', { table: 'Reminders', id: rm.reminder_id }, serviceKey).error, 'forbidden');
+  must(call('delete', { table: 'Reminders', id: rm.reminder_id }));
   const log = env.ops.sheets['Change log'].grid.filter(x => x && x[4] === 'delete')[0];
-  assert(log && /Typo entry/.test(log[7]));
-  // other rows untouched and next ID does not reuse a gap wrongly
-  r = call('get', { table: 'Deliverables', id: 'DL-0001' }); assert(r.ok);
-  const next = call('create', { table: 'Deliverables', record: { client_id: 'CL-002', title: 'After delete', service_type: 'Graphics' } }).data.deliverable_id;
-  assert.notEqual(next, tmp, 'deleted ID must not be reused');
-});
-
-ok('summary and finance', () => {
-  const s = call('summary', {}); assert(s.ok, JSON.stringify(s));
-  assert(s.data.overdue.some(d => d.deliverable_id === 'DL-0001'));
-  const month = s.data.today.slice(0, 7);
-  const f = call('finance_summary', { month }); assert(f.ok, JSON.stringify(f));
-  const ru = f.data.clients.find(c => c.client_id === 'CL-001');
-  assert.equal(ru.fees, 20000); assert.equal(ru.cost, 3000); assert.equal(ru.margin, 17000);
-  assert.equal(f.data.totals.fees, 25000); assert.equal(f.data.totals.monthly_overhead, 15000);
-  const t = call('finance_trend', { months: 3 }); assert(t.ok); assert.equal(t.data.length, 3);
-});
-
-ok('fees calendar, payments, reports, spend', () => {
-  const y = C.today_().slice(0, 4), m = C.today_().slice(0, 7);
-  let r = call('fees_calendar', { year: y }); assert(r.ok, JSON.stringify(r));
-  const cur = r.data.months.find(x => x.month === m);
-  assert.equal(cur.potential, 25000);
-  const before = cur.collected;
-  // Ruheen: invoice was created via Telegram as Sent; mark it collected
-  r = call('record_payment', { client_id: 'CL-001', month: m }); assert(r.ok, JSON.stringify(r)); assert.equal(r.data.status, 'Paid');
-  r = call('record_payment', { client_id: 'CL-002', month: m, status: 'Sent' }); assert(r.ok, JSON.stringify(r)); assert.equal(r.data.amount_inr, 5000);
-  r = call('fees_calendar', { year: y }); const now = r.data.months.find(x => x.month === m);
-  assert.equal(now.collected, before + 20000); assert.equal(now.pending, 5000);
-  const line = r.data.detail.lines.find(l => l.client_id === 'CL-002'); assert.equal(line.status, 'Billed');
-  r = call('fees_calendar', { year: y, service_type: 'Organic' }); assert.equal(r.data.months.find(x => x.month === m).potential, 20000);
-  r = call('fees_calendar', { year: y, client_id: 'CL-002' }); assert.equal(r.data.months.find(x => x.month === m).potential, 5000);
-  r = call('reports', { year: y }); assert(r.ok, JSON.stringify(r)); assert(r.data.most_profitable); assert(r.data.totals.collected >= 20000);
-  r = call('spend', { year: y }); assert(r.ok, JSON.stringify(r)); assert(r.data.total > 0); assert(r.data.by_kind.some(k => k.name === 'Fixed'));
-  const k = call('create_key', { member_id: 'TM-002' }).data.key;
-  ['fees_calendar', 'reports', 'spend', 'record_payment'].forEach(a => assert.equal(call(a, { year: y, client_id: 'CL-001', month: m }, k).error, 'forbidden'));
+  assert(log && /Typo/.test(log[7]));
+  const next = must(call('create', { table: 'Reminders', record: { text: 'Again', due_date: t } }));
+  assert.notEqual(next.reminder_id, rm.reminder_id);
 });
 
 ok('money values never reach the change log', () => {
-  const rows = env.ops.sheets['Change log'].grid.filter(r => r && (r[5] === 'Contracts' || r[5] === 'Invoices'));
-  assert(rows.length > 0); rows.forEach(r => { assert(!/20000|monthly_fee/.test(r[7] + r[8])); });
+  const rows = env.ops.sheets['Change log'].grid.filter(r => r && ['Services', 'Payments', 'Billing periods', 'Costs', 'Change requests'].indexOf(r[5]) >= 0);
+  assert(rows.length > 0); rows.forEach(r => assert(!/20000|amount_inr/.test(r[7] + r[8])));
 });
 
-ok('change log written', () => {
-  const r = call('log', { limit: 5 }); assert(r.ok); assert(r.data.count > 5); assert.equal(r.data.rows[0].channel, 'App');
+ok('calendar: collected, costs and profit per month', () => {
+  const c = must(call('calendar', {}));
+  const cur = c.months.find(x => x.month === m);
+  assert.equal(cur.collected, 20000); assert.equal(cur.costs, 4500); assert.equal(cur.profit, 15500);
+  assert(!('costs' in must(call('calendar', {}, salesKey)).months[0]));
 });
 
-ok('telegram: link, agent, confirmation', () => {
+ok('telegram: link, agent tools, confirmation, approvals from the chat', () => {
   const code = env.props.OWNER_LINK_CODE;
-  env.props.TG_SECRET = 'sec'; env.props.TELEGRAM_TOKEN = 't'; env.props.ANTHROPIC_API_KEY = 'k';
-  const hook = (u) => C.doPost({ parameter: { tg: 'sec' }, postData: { contents: JSON.stringify(u) } });
+  env.props.TG_SECRET = 'sec'; env.props.ANTHROPIC_API_KEY = 'k';
+  const hook = u => C.doPost({ parameter: { tg: 'sec' }, postData: { contents: JSON.stringify(u) } });
   hook({ update_id: 1, message: { text: '/link ' + code, chat: { id: 99 }, from: { id: 99 } } });
   assert.equal(env.ops.sheets.Team.grid[1][5], '99');
-  const invBefore = env.fin.sheets.Invoices.getLastRow();
-  hook({ update_id: 2, message: { text: 'Ruheen posts done, and Dec invoice sent 20000', chat: { id: 99 }, from: { id: 99 } } });
-  hook({ update_id: 2, message: { text: 'duplicate', chat: { id: 99 }, from: { id: 99 } } });
-  const d1 = env.ops.sheets.Deliverables.grid[1]; assert.equal(d1[8], 'Done');
-  assert.equal(env.fin.sheets.Invoices.getLastRow(), invBefore, 'invoice must wait for Yes');
+  env.tgBilling = must(call('list', { table: 'Billing periods', filter: { client_id: 'CL-002' } })).rows[0].billing_id;
+  must(call('update', { table: 'Tasks', id: 'TK-0001', changes: { delivered_qty: 0, status: 'Open' } }));
+  const payBefore = env.fin.sheets.Payments.getLastRow();
+  hook({ update_id: 2, message: { text: '2 posts delivered for Ruheen, Small Co paid 5000 by UPI', chat: { id: 99 }, from: { id: 99 } } });
+  assert.equal(must(call('get', { table: 'Tasks', id: 'TK-0001' })).delivered_qty, 2);
+  assert.equal(env.fin.sheets.Payments.getLastRow(), payBefore, 'payment waits for Yes');
   const pend = env.sent.filter(s => s.body.reply_markup && /Waiting for your OK/.test(s.body.text)).pop();
-  assert(pend, 'confirmation message sent');
-  const cb = pend.body.reply_markup.inline_keyboard[0][0].callback_data;
-  hook({ update_id: 3, callback_query: { id: 'q', data: cb, from: { id: 99 }, message: { chat: { id: 99 }, message_id: 5 } } });
-  assert.equal(env.fin.sheets.Invoices.getLastRow(), invBefore + 1);
-  // stranger gets nothing
+  hook({ update_id: 3, callback_query: { id: 'q', data: pend.body.reply_markup.inline_keyboard[0][0].callback_data, from: { id: 99 }, message: { chat: { id: 99 }, message_id: 5 } } });
+  assert.equal(env.fin.sheets.Payments.getLastRow(), payBefore + 1);
+  // a salesperson request shows Approve / Reject buttons to the Admin, and the tap decides it
+  must(call('update', { table: 'Clients', id: 'CL-001', changes: { notes: 'VIP' } }, salesKey));
+  const ask = env.sent.filter(s => s.body.chat_id === '99' && /Approval needed/.test(s.body.text)).pop();
+  assert(ask, 'admin was asked');
+  hook({ update_id: 4, callback_query: { id: 'q2', data: ask.body.reply_markup.inline_keyboard[0][0].callback_data, from: { id: 99 }, message: { chat: { id: 99 }, message_id: 6 } } });
+  assert.equal(must(call('get', { table: 'Clients', id: 'CL-001' })).notes, 'VIP');
+  assert(env.sent.some(s => s.body.chat_id === '555' && /^Approved/.test(s.body.text)), 'salesperson told');
   const before = env.sent.length;
-  hook({ update_id: 4, message: { text: 'hi', chat: { id: 7 }, from: { id: 7 } } });
-  assert.equal(env.sent.length, before);
-  // wrong secret
-  const r = C.doPost({ parameter: { tg: 'nope' }, postData: { contents: '{}' } }); assert.equal(r.html, 'no');
+  hook({ update_id: 5, message: { text: 'hi', chat: { id: 7 }, from: { id: 7 } } });
+  assert.equal(env.sent.length, before, 'strangers get nothing');
+  assert.equal(C.doPost({ parameter: { tg: 'nope' }, postData: { contents: '{}' } }).html, 'no');
 });
 
-ok('daily job sends brief with buttons', () => {
-  call('create', { table: 'Deliverables', record: { client_id: 'CL-002', title: 'Late ad', service_type: 'Meta ads', due_date: '2026-12-01', assigned_to: 'TM-001' } });
+ok('daily job: rules, briefs and delivery alerts', () => {
+  must(call('create', { table: 'Tasks', record: { client_id: 'CL-001', type: 'Video shoot', title: 'Site shoot', package_qty: 1, start_date: C.addDays_(t, -5), end_date: C.addDays_(t, -1), assigned_to: 'TM-003' } }));
   const before = env.sent.length;
   C.dailyJob();
   const msgs = env.sent.slice(before).filter(s => s.method === 'sendMessage');
-  assert(msgs.some(m => /^Brief for/.test(m.body.text) && m.body.chat_id === '99'));
-  assert(msgs.some(m => m.body.reply_markup));
+  assert(msgs.some(x => x.body.chat_id === '99' && /^Brief for/.test(x.body.text) && /Fees overdue/.test(x.body.text)));
+  assert(msgs.some(x => x.body.chat_id === '666' && /Delivery overdue: Site shoot/.test(x.body.text)));
+  assert(!msgs.some(x => x.body.chat_id === '666' && /Fees/.test(x.body.text)), 'service team never sees fees');
 });
 
 console.log(pass + ' passed');

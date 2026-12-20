@@ -22,7 +22,11 @@ var DEFAULT_IDS = {
   BACKUP_FOLDER_ID: '1F2pp__pqsULJPlsVftRW476kkL8y4hgF'
 };
 
-var ROLE_RANK = { Viewer: 1, Contributor: 2, Admin: 3, Owner: 4 };
+// Admin sees and changes everything. A Salesperson works only on their own clients, and their changes wait
+// for an Admin's approval. The Service Team sees all tasks (no money) and marks work delivered.
+var ROLES = { ADMIN: 'Admin', SALES: 'Salesperson', SERVICE: 'Service Team' };
+var GRACE_DAYS_DEFAULT = 7;   // days after the due date before an unpaid fee is Overdue
+var ANCHOR_MONTHLY_INR = 10000; // monthly value at or above this makes a client an Anchor
 
 /* ---------- small helpers ---------- */
 
@@ -35,6 +39,13 @@ function addDays_(iso, n) {
   d.setDate(d.getDate() + n);
   return Utilities.formatDate(d, TZ, 'yyyy-MM-dd');
 }
+function addMonths_(iso, n) { // same day n months later, clamped to the month's last day
+  var y = Number(iso.slice(0, 4)), m = Number(iso.slice(5, 7)) - 1 + n, d = Number(iso.slice(8, 10));
+  y += Math.floor(m / 12); m = ((m % 12) + 12) % 12;
+  var last = new Date(Date.UTC(y, m + 1, 0)).getUTCDate();
+  return y + '-' + ('0' + (m + 1)).slice(-2) + '-' + ('0' + Math.min(d, last)).slice(-2);
+}
+function monthAdd_(ym, n) { return addMonths_(ym + '-01', n).slice(0, 7); }
 function daysBetween_(a, b) { // b - a in days
   return Math.round((new Date(b + 'T12:00:00+05:30') - new Date(a + 'T12:00:00+05:30')) / 864e5);
 }
@@ -135,7 +146,6 @@ function checkValue_(table, col, value) {
     if (!hit) fail_('bad_value', name + ' must be one of: ' + allowed.join(', ') + '. Got "' + value + '"');
     return hit;
   }
-  if (name === 'period' && !/^\d{4}-\d{2}$/.test(value)) fail_('bad_value', 'period must look like 2026-12');
   return value;
 }
 

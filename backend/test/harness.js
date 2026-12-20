@@ -35,6 +35,12 @@ function load(opts = {}) {
   const cache = {};
   const sent = [];
   const claudeScript = opts.claude || [];
+  const files = [];
+  const folders = {};
+  const folder = name => folders[name] = folders[name] || { name, getFiles: () => ({ hasNext: () => false }), getParents: () => ({ next: () => folder('Lighthouseworx Dashboard') }),
+    getFoldersByName: n => { const has = !!folders[name + '/' + n]; return { hasNext: () => has, next: () => folders[name + '/' + n] }; },
+    createFolder: n => { folders[name + '/' + n] = folder(name + '/' + n); return folders[name + '/' + n]; },
+    createFile: b => ({ getUrl: () => 'https://drive.google.com/file/' + encodeURIComponent(name + '/' + b.getName()) }) };
   const ctx = {
     console, JSON, Math, Date, Object, Array, String, Number, Error, isNaN, parseInt,
     PropertiesService: { getScriptProperties: () => ({
@@ -53,13 +59,14 @@ function load(opts = {}) {
       },
       computeDigest(alg, s) { return Array.from(crypto.createHash('sha256').update(s, 'utf8').digest()).map(b => (b > 127 ? b - 256 : b)); },
       DigestAlgorithm: { SHA_256: 1 }, Charset: { UTF_8: 1 },
-      getUuid: () => crypto.randomUUID()
+      getUuid: () => crypto.randomUUID(),
+      base64Encode: b => Buffer.from(b.map(x => (x + 256) % 256)).toString('base64')
     },
     ContentService: { createTextOutput: s => ({ s, setMimeType() { return this; } }), MimeType: { JSON: 1 } },
-    HtmlService: { createHtmlOutput: s => ({ html: s }) },
+    HtmlService: { createHtmlOutput: s => ({ html: s, getAs: () => { const blob = { name: '', setName(n) { blob.name = n; return blob; }, getName: () => blob.name, getBytes: () => Array.from(Buffer.from(s.slice(0, 200))) }; files.push({ html: s, blob }); return blob; } }) },
     Session: { getEffectiveUser: () => ({ getEmail: () => 'lighthouseworxdigital@gmail.com' }) },
     ScriptApp: { getProjectTriggers: () => [], deleteTrigger() {}, newTrigger: () => { const b = { timeBased: () => b, everyDays: () => b, atHour: () => b, inTimezone: () => b, everyMinutes: () => b, create: () => b }; return b; }, getService: () => ({ getUrl: () => 'https://script.google.com/macros/s/X/exec' }) },
-    DriveApp: { getFolderById: () => ({ getFiles: () => ({ hasNext: () => false }) }), getFileById: () => ({ makeCopy() {} }) },
+    DriveApp: { getFolderById: () => folder('Backups'), getFileById: () => ({ makeCopy() {} }) },
     UrlFetchApp: { fetch(url, o) {
       const body = JSON.parse(o.payload);
       if (url.indexOf('api.telegram.org') >= 0) { sent.push({ method: url.split('/').pop(), body }); return { getContentText: () => JSON.stringify({ ok: true, result: [] }), getResponseCode: () => 200 }; }
@@ -69,7 +76,7 @@ function load(opts = {}) {
   };
   vm.createContext(ctx);
   vm.runInContext(code, ctx);
-  return { ctx, ops, fin, props, cache, sent };
+  return { ctx, ops, fin, props, cache, sent, files };
 }
 
 module.exports = { load };

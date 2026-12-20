@@ -1,104 +1,79 @@
-/* ---------- briefs and reminders ---------- */
+/* ---------- briefs and alerts ---------- */
 
 function briefText_(actor) {
-  var s = apiSummary_(actor, {});
-  var L = [];
-  var dl = function (d) { return '- ' + d.title + (d.client_name ? ' (' + d.client_name + ')' : '') + (d.due_date ? ', due ' + d.due_date : '') + ' [' + d.deliverable_id + ']'; };
-  L.push('Brief for ' + s.today + (isOwner_(actor) ? ', ' + s.active_clients + ' active clients' : ''));
-  L.push('');
-  L.push(s.overdue.length ? 'Overdue (' + s.overdue.length + '):' : 'Nothing overdue.');
-  s.overdue.slice(0, 10).forEach(function (d) { L.push(dl(d)); });
-  if (s.overdue.length > 10) L.push('- and ' + (s.overdue.length - 10) + ' more');
-  var soon = s.due_this_week;
-  if (soon.length) { L.push(''); L.push('Due in the next 7 days (' + soon.length + '):'); soon.slice(0, 10).forEach(function (d) { L.push(dl(d)); }); }
+  var s = apiSummary_(actor, {}), L = [];
+  var tk = function (d) { return '- ' + d.title + (d.client_name ? ' (' + d.client_name + ')' : '') + ': ' + d.pending_qty + ' of ' + d.package_qty + ' pending' + (d.end_date ? ', by ' + d.end_date : '') + ' [' + d.task_id + ']'; };
+  var fee = function (b) { return '- ' + b.client_name + ', ' + b.service + (b.campaign ? ' (' + b.campaign + ')' : '') + ': ' + inr_(b.balance_inr) + ' due ' + b.due_date + ' [' + b.billing_id + ']'; };
+  L.push('Brief for ' + s.today + (s.active_clients !== undefined ? ', ' + s.active_clients + ' active clients' : ''));
+  if (s.overdue_fees) {
+    L.push(''); L.push(s.overdue_fees.length ? 'Fees overdue (' + inr_(sum_(s.overdue_fees, 'balance_inr')) + '):' : 'No overdue fees.');
+    s.overdue_fees.slice(0, 10).forEach(function (b) { L.push(fee(b)); });
+    if (s.renewals.length) { L.push(''); L.push('Due in the next 7 days:'); s.renewals.slice(0, 10).forEach(function (b) { L.push(fee(b)); }); }
+    if (s.approvals_pending) { L.push(''); L.push(s.approvals_pending + ' change request' + (s.approvals_pending === 1 ? '' : 's') + (isAdmin_(actor) ? ' waiting for your approval.' : ' waiting for an Admin.')); }
+  }
+  L.push(''); L.push(s.overdue_tasks.length ? 'Delivery overdue (' + s.overdue_tasks.length + '):' : 'No delivery overdue.');
+  s.overdue_tasks.slice(0, 10).forEach(function (d) { L.push(tk(d)); });
+  if (s.tasks_due_this_week.length) { L.push(''); L.push('Due this week:'); s.tasks_due_this_week.slice(0, 10).forEach(function (d) { L.push(tk(d)); }); }
   if (s.reminders.length) { L.push(''); L.push('Reminders:'); s.reminders.forEach(function (r) { L.push('- ' + r.text + ', ' + r.due_date + ' [' + r.reminder_id + ']'); }); }
-  if (s.renewals && s.renewals.length) {
-    L.push(''); L.push('Renewals in 30 days:');
-    s.renewals.forEach(function (c) { L.push('- ' + c.client_name + ' ' + c.service_type + ' ' + inr_(c.monthly_fee_inr) + '/month, renews ' + c.renewal_date + ' (' + c.days_left + ' days)'); });
-  }
-  if (s.unpaid && s.unpaid.length) {
-    var total = s.unpaid.reduce(function (t, i) { return t + (Number(i.amount_inr) || 0); }, 0);
-    L.push(''); L.push('Unpaid invoices: ' + inr_(total));
-    s.unpaid.forEach(function (i) { L.push('- ' + i.client_name + ' ' + i.period + ' ' + inr_(i.amount_inr) + (i.late ? ', late since ' + i.due_date : '')); });
-  }
-  if (s.no_due_date) { L.push(''); L.push(s.no_due_date + ' open deliverables have no due date.'); }
   var app = prop_('APP_URL'); if (app) { L.push(''); L.push(app); }
   return L.join('\n');
 }
 
 function briefButtons_(actor) {
-  var s = apiSummary_(actor, {});
-  var rows = [];
-  s.overdue.concat(s.due_this_week.filter(function (d) { return d.due_date === s.today; })).slice(0, 4).forEach(function (d) {
-    rows.push([{ text: 'Done ' + d.deliverable_id, callback_data: 'done:' + d.deliverable_id }, { text: 'Snooze ' + d.deliverable_id, callback_data: 'snz:' + d.deliverable_id }]);
-  });
+  var s = apiSummary_(actor, {}), rows = [];
   s.reminders.filter(function (r) { return r.due_date <= s.today; }).slice(0, 3).forEach(function (r) {
     rows.push([{ text: 'Close ' + r.reminder_id, callback_data: 'rdone:' + r.reminder_id }, { text: 'Snooze ' + r.reminder_id, callback_data: 'snz:' + r.reminder_id }]);
+  });
+  s.overdue_tasks.slice(0, 3).forEach(function (d) {
+    rows.push([{ text: 'Done ' + d.task_id, callback_data: 'done:' + d.task_id }, { text: 'Snooze ' + d.task_id, callback_data: 'snz:' + d.task_id }]);
   });
   return rows;
 }
 
-// Runs every morning at 9:00 IST.
+// Runs every morning at 9:00 IST: renewals and statuses first, then one brief per person.
 function dailyJob() {
-  var t = today_();
-  var team = readRows_('Team').filter(function (m) { return m.active === 'Yes' && m.telegram_id && m.kind !== 'Agent'; });
-  markOverdueInvoices_(t);
-  team.forEach(function (m) {
+  var t = today_(), rules;
+  try { rules = withLock_(function () { return runRules_(t); }); } catch (err) { console.error('rules: ' + (err.stack || err)); rules = { turned_overdue: [] }; }
+  rules.turned_overdue.forEach(function (b) {
+    var c = clientById_(b.client_id);
+    notifyMoneyPeople_(c, 'Fee overdue: ' + (c ? c.name : b.client_id) + ', ' + inr_(balance_(b)) + ' due since ' + b.due_date + ' [' + b.billing_id + ']');
+  });
+  deliveryOverdueAlerts_(t);
+  var monday = Utilities.formatDate(new Date(), TZ, 'u') === '1';
+  readRows_('Team').filter(function (m) { return m.active === 'Yes' && m.telegram_id && m.kind !== 'Agent'; }).forEach(function (m) {
     try {
-      var actor = actorFromMember_(m, { finance: m.role === 'Owner' });
-      var s = apiSummary_(actor, {});
-      var quiet = !s.overdue.length && !s.due_this_week.length && !s.reminders.length && !(s.renewals || []).length && !(s.unpaid || []).length;
-      if (quiet && !isOwner_(actor)) return;
+      var actor = actorFromMember_(m), s = apiSummary_(actor, {});
+      var quiet = !s.overdue_tasks.length && !s.tasks_due_this_week.length && !s.reminders.length && !(s.renewals || []).length && !(s.overdue_fees || []).length && !s.approvals_pending;
+      if (quiet && !isAdmin_(actor)) return;
       tgSend_(m.telegram_id, briefText_(actor), briefButtons_(actor));
-      if (isOwner_(actor)) {
-        renewalAlerts_(m.telegram_id, t);
-        invoiceChase_(m.telegram_id, t);
-        if (Utilities.formatDate(new Date(), TZ, 'u') === '1') weeklySummary_(m.telegram_id, actor, t);
-      }
+      if (isAdmin_(actor) && monday) weeklySummary_(m.telegram_id, actor, t);
     } catch (err) { console.error('daily job for ' + m.member_id + ': ' + (err.stack || err)); }
   });
 }
 
-function markOverdueInvoices_(t) {
-  var owner = readRows_('Team').filter(function (m) { return m.role === 'Owner' && m.active === 'Yes'; })[0];
-  if (!owner) return;
-  var actor = actorFromMember_(owner, { finance: true });
-  readRows_('Invoices').forEach(function (i) {
-    if (i.status === 'Sent' && i.due_date && i.due_date < t) apiUpdate_(actor, { table: 'Invoices', id: i.invoice_id, changes: { status: 'Overdue' }, _channel: 'System' });
-  });
-}
-
-function renewalAlerts_(chatId, t) {
-  var cname = {}; readRows_('Clients').forEach(function (c) { cname[c.client_id] = c.name; });
-  readRows_('Contracts').forEach(function (c) {
-    if (c.status !== 'Active' || !c.renewal_date) return;
-    var left = daysBetween_(t, c.renewal_date);
-    if ([30, 7, 1, 0].indexOf(left) < 0) return;
-    tgSend_(chatId, 'Renewal ' + (left === 0 ? 'today' : 'in ' + left + ' day' + (left === 1 ? '' : 's')) + ': ' + (cname[c.client_id] || c.client_id) +
-      ', ' + c.service_type + ' at ' + inr_(c.monthly_fee_inr) + '/month, renewal date ' + c.renewal_date + ' [' + c.contract_id + ']');
-  });
-}
-
-function invoiceChase_(chatId, t) {
-  var monday = Utilities.formatDate(new Date(), TZ, 'u') === '1';
-  var cname = {}; readRows_('Clients').forEach(function (c) { cname[c.client_id] = c.name; });
-  readRows_('Invoices').forEach(function (i) {
-    if (i.status !== 'Overdue' || !i.due_date) return;
-    var late = daysBetween_(i.due_date, t);
-    if (late === 3 || (late > 3 && monday)) {
-      tgSend_(chatId, 'Chase payment: ' + (cname[i.client_id] || i.client_id) + ', ' + i.period + ', ' + inr_(i.amount_inr) + ', ' + late + ' days late [' + i.invoice_id + ']');
-    }
+// The day after a task's end date with units still pending: tell its assignee, the Admins and the salesperson.
+function deliveryOverdueAlerts_(t) {
+  var y = addDays_(t, -1);
+  readRows_('Tasks').forEach(function (x) {
+    if (x.status !== 'Open' || x.end_date !== y || (Number(x.delivered_qty) || 0) >= (Number(x.package_qty) || 0)) return;
+    var c = clientById_(x.client_id);
+    if (c && !clientIsLive_(c)) return;
+    var text = 'Delivery overdue: ' + x.title + (c ? ' (' + c.name + ')' : '') + ', ' + ((Number(x.package_qty) || 0) - (Number(x.delivered_qty) || 0)) + ' of ' + x.package_qty + ' pending, was due ' + x.end_date + ' [' + x.task_id + ']';
+    var sentTo = {};
+    readRows_('Team').forEach(function (m) {
+      if (m.active !== 'Yes' || !m.telegram_id || sentTo[m.telegram_id]) return;
+      if (normRole_(m.role) === ROLES.ADMIN || m.member_id === x.assigned_to || (c && c.salesperson === m.member_id)) { sentTo[m.telegram_id] = 1; tgSend_(m.telegram_id, text); }
+    });
   });
 }
 
 function weeklySummary_(chatId, actor, t) {
   var lastWeek = addDays_(t, -7);
-  var done = readRows_('Deliverables').filter(function (d) { return d.status === 'Done' && d.done_date >= lastWeek && d.done_date < t; });
-  var f = apiFinanceSummary_(actor, { month: t.slice(0, 7) });
-  var L = ['Weekly summary', '', 'Done last week: ' + done.reduce(function (s, d) { return s + (Number(d.quantity) || 1); }, 0) + ' items',
-    '', 'This month so far: fees ' + inr_(f.totals.fees) + ', delivery cost ' + inr_(f.totals.cost) + ', margin ' + inr_(f.totals.direct_margin) +
-    (f.totals.monthly_overhead ? ', after fixed costs ' + inr_(f.totals.net) : '')];
-  f.clients.slice(0, 8).forEach(function (c) { L.push('- ' + c.client_name + ': ' + inr_(c.fees) + ' fees, ' + inr_(c.margin) + ' margin' + (c.margin_pct !== null ? ' (' + c.margin_pct + '%)' : '')); });
+  var pays = readRows_('Payments').filter(function (p) { return p.date >= lastWeek && p.date < t; });
+  var c = apiCosts_(actor, { month: t.slice(0, 7) });
+  var L = ['Weekly summary', '', 'Collected last week: ' + inr_(sum_(pays, 'amount_inr')) + ' from ' + pays.length + ' payment' + (pays.length === 1 ? '' : 's'),
+    'This month so far: collected ' + inr_(c.totals.month_collected) + ', costs ' + inr_(c.totals.month_costs) + ', profit ' + inr_(c.totals.month_profit),
+    'Year so far: collected ' + inr_(c.totals.year_collected) + ', costs ' + inr_(c.totals.year_costs) + ', profit ' + inr_(c.totals.year_profit)];
   tgSend_(chatId, L.join('\n'));
 }
 
@@ -122,6 +97,8 @@ function setup_() {
   var p = props_();
   ['OPS_ID', 'FIN_ID', 'BACKUP_FOLDER_ID'].forEach(function (k) { if (!p.getProperty(k)) p.setProperty(k, DEFAULT_IDS[k]); });
 
+  // make any missing tab, and put the header row in place
+  ensureTabs_();
   // text format on every non-number column so IDs, dates and phones stay as typed
   for (var book in SCHEMA.books) for (var table in SCHEMA.books[book]) {
     var sh = sheet_(table), cols = SCHEMA.books[book][table].columns;
@@ -129,10 +106,12 @@ function setup_() {
   }
 
   var team = readRows_('Team');
-  var owner = team.filter(function (m) { return m.role === 'Owner'; })[0];
+  var owner = team.filter(function (m) { return normRole_(m.role) === ROLES.ADMIN; })[0];
   if (!owner) {
-    owner = { member_id: 'TM-001', name: 'Anurag', role: 'Owner', job: 'Founder', kind: 'Person', telegram_id: '', email: Session.getEffectiveUser().getEmail(), active: 'Yes' };
+    owner = { member_id: 'TM-001', name: 'Anurag', role: ROLES.ADMIN, job: 'Founder', kind: 'Person', telegram_id: '', email: Session.getEffectiveUser().getEmail(), active: 'Yes' };
     writeRow_('Team', team.length ? team[team.length - 1]._row + 1 : 2, owner);
+  } else if (owner.role === 'Owner') {
+    owner.role = ROLES.ADMIN; writeRow_('Team', owner._row, clean_(owner));
   }
 
   var hasOwnerKey = Object.keys(p.getProperties()).some(function (k) {
@@ -141,7 +120,7 @@ function setup_() {
   var key = '';
   if (!hasOwnerKey) {
     key = newKey_();
-    p.setProperty('key_' + sha256_(key), JSON.stringify({ member_id: owner.member_id, label: 'Owner (setup)', finance: true, created: nowIso_(), tail: key.slice(-6) }));
+    p.setProperty('key_' + sha256_(key), JSON.stringify({ member_id: owner.member_id, label: 'Admin (setup)', created: nowIso_(), tail: key.slice(-6) }));
   }
   var code = String(Math.floor(100000 + Math.random() * 900000));
   p.setProperty('OWNER_LINK_CODE', code);
@@ -150,14 +129,32 @@ function setup_() {
 
   console.log('Setup done.');
   if (key) console.log('YOUR OWNER ACCESS KEY (copy it now, it is shown only once): ' + key);
-  else console.log('An Owner key already exists. To make a new one, run makeOwnerKey().');
+  else console.log('An Admin key already exists. To make a new one, run makeOwnerKey().');
   console.log('To link Telegram later, send this to your bot: /link ' + code);
 }
 
+// Tabs the schema needs that the sheets do not have yet (v1 to v2), with their header row.
+function ensureTabs_() {
+  for (var book in SCHEMA.books) {
+    var ss = SpreadsheetApp.openById(prop_(book === 'Finance' ? 'FIN_ID' : 'OPS_ID'));
+    for (var table in SCHEMA.books[book]) {
+      var cols = SCHEMA.books[book][table].columns.map(function (c) { return c[0]; });
+      var sh = ss.getSheetByName(table);
+      if (!sh) { sh = ss.insertSheet(table); console.log('Added tab ' + table + ' to ' + book); }
+      var head = sh.getRange(1, 1, 1, cols.length).getDisplayValues()[0];
+      if (head.join('|') !== cols.join('|')) {
+        if (sh.getLastRow() > 1 && head[0] && head[0] !== cols[0]) throw new Error('Tab ' + table + ' has data under different columns; fix it by hand first');
+        sh.getRange(1, 1, 1, cols.length).setValues([cols]);
+        if (sh.setFrozenRows) sh.setFrozenRows(1);
+      }
+    }
+  }
+}
+
 function makeOwnerKey() {
-  var owner = readRows_('Team').filter(function (m) { return m.role === 'Owner'; })[0];
+  var owner = readRows_('Team').filter(function (m) { return normRole_(m.role) === ROLES.ADMIN && m.active === 'Yes'; })[0];
   var key = newKey_();
-  props_().setProperty('key_' + sha256_(key), JSON.stringify({ member_id: owner.member_id, label: 'Owner (manual)', finance: true, created: nowIso_(), tail: key.slice(-6) }));
+  props_().setProperty('key_' + sha256_(key), JSON.stringify({ member_id: owner.member_id, label: 'Admin (manual)', created: nowIso_(), tail: key.slice(-6) }));
   console.log('NEW OWNER ACCESS KEY: ' + key);
 }
 
@@ -177,9 +174,9 @@ function installTriggers() {
 
 // Quick self-test you can run from the editor after setup.
 function selfTest() {
-  var owner = readRows_('Team').filter(function (m) { return m.role === 'Owner'; })[0];
-  var a = actorFromMember_(owner, { finance: true });
+  var owner = readRows_('Team').filter(function (m) { return normRole_(m.role) === ROLES.ADMIN; })[0];
+  var a = actorFromMember_(owner);
   console.log('Tables readable: ' + allTables_().filter(function (t) { return canRead_(a, t); }).join(', '));
   console.log('Summary: ' + JSON.stringify(apiSummary_(a, {})).slice(0, 500));
-  console.log('Money: ' + JSON.stringify(apiFinanceSummary_(a, {}).totals));
+  console.log('Dashboard: ' + JSON.stringify(apiDashboard_(a, {}).year_tracker).slice(0, 300));
 }

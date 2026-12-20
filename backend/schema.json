@@ -1,17 +1,22 @@
 {
   "lists": {
-    "client_status": ["Lead", "Active", "Paused", "Ended"],
-    "project_status": ["Active", "Paused", "Ended"],
-    "service_type": ["Meta ads", "Graphics", "Video", "Shoot", "Organic", "Personal branding", "Leads management", "Other"],
-    "deliverable_status": ["Planned", "In progress", "Review", "Done", "Delayed", "Archived"],
+    "role": ["Admin", "Salesperson", "Service Team"],
     "member_kind": ["Person", "Agent"],
-    "role": ["Owner", "Admin", "Contributor", "Viewer"],
     "yes_no": ["Yes", "No"],
+    "client_status": ["Active", "Paused", "Ended"],
+    "approval": ["Approved", "Awaiting", "Rejected"],
+    "service": ["Meta ads", "Organic branding", "Graphics", "Video reels", "Video shoot", "Model shoot", "Personal branding", "Leads management", "Other"],
+    "contract_type": ["Monthly", "Quarterly", "Six-monthly", "Yearly"],
+    "service_status": ["Active", "Paused", "Ended"],
+    "unit": ["post", "reel", "video", "shoot", "campaign", "month", "item"],
+    "billing_status": ["Upcoming", "Pending", "Overdue", "Past overdue", "Partly paid", "Received", "Cancelled"],
+    "payment_method": ["Bank", "UPI", "Cash", "Other"],
+    "task_status": ["Open", "Done", "Archived"],
+    "cost_cycle": ["Monthly", "Yearly", "One-time"],
+    "cost_category": ["Salaries", "Freelancers", "Software", "Rent", "Ads", "Equipment", "Travel", "Other"],
     "reminder_status": ["Open", "Done", "Snoozed", "Archived"],
-    "contract_status": ["Active", "Paused", "Ended"],
-    "billing_cycle": ["Monthly", "Quarterly", "One-off"],
-    "invoice_status": ["Draft", "Sent", "Paid", "Overdue", "Cancelled"],
-    "unit": ["post", "video", "reel", "shoot", "month", "hour", "item"]
+    "cr_action": ["Create", "Update"],
+    "cr_status": ["Pending", "Approved", "Rejected"]
   },
   "books": {
     "Operations": {
@@ -20,39 +25,44 @@
         "columns": [
           ["client_id", "id", "Unique ID, e.g. CL-001"],
           ["name", "text", "Client or brand name"],
-          ["status", "list:client_status", "Lead, Active, Paused or Ended"],
-          ["industry", "text", "e.g. Real estate, Healthcare"],
-          ["city", "text", "City"],
+          ["phone", "text", "Main phone number, as text"],
           ["contact_name", "text", "Main contact person"],
-          ["contact_phone", "text", "Phone, as text"],
+          ["city", "text", "City"],
+          ["industry", "text", "e.g. Real estate, Healthcare"],
+          ["salesperson", "ref:Team", "Team member who brought and holds this client"],
+          ["status", "list:client_status", "Active, Paused or Ended"],
+          ["approval", "list:approval", "Approved, Awaiting (a salesperson's new client) or Rejected"],
           ["start_date", "date", "First day of work, YYYY-MM-DD"],
           ["notes", "text", "Anything else"]
         ]
       },
-      "Projects": {
-        "id": "project_id", "prefix": "PR-", "pad": 3,
+      "Tasks": {
+        "id": "task_id", "prefix": "TK-", "pad": 4,
         "columns": [
-          ["project_id", "id", "Unique ID, e.g. PR-001"],
-          ["client_id", "ref:Clients", "Client this project belongs to"],
-          ["name", "text", "Project or brand name, e.g. Brajeshwar Crown"],
-          ["location", "text", "Area and city"],
-          ["status", "list:project_status", "Active, Paused or Ended"]
+          ["task_id", "id", "Unique ID, e.g. TK-0001"],
+          ["client_id", "ref:Clients", "Client"],
+          ["service_id", "ref:Services", "Service record this work belongs to (optional)"],
+          ["billing_id", "text", "Billing period that created it, if automatic"],
+          ["type", "list:service", "Kind of work"],
+          ["title", "text", "What is delivered, e.g. December posts"],
+          ["package_qty", "number", "Units in the package"],
+          ["delivered_qty", "number", "Units delivered so far; pending = package - delivered"],
+          ["start_date", "date", "Start, YYYY-MM-DD"],
+          ["end_date", "date", "Deadline, YYYY-MM-DD"],
+          ["assigned_to", "ref:Team", "Team member doing it"],
+          ["status", "list:task_status", "Open, Done or Archived"],
+          ["link", "text", "Drive or post link"]
         ]
       },
-      "Deliverables": {
-        "id": "deliverable_id", "prefix": "DL-", "pad": 4,
+      "Reminders": {
+        "id": "reminder_id", "prefix": "RM-", "pad": 3,
         "columns": [
-          ["deliverable_id", "id", "Unique ID, e.g. DL-0001"],
-          ["client_id", "ref:Clients", "Client"],
-          ["project_id", "ref:Projects", "Project, optional"],
-          ["service_type", "list:service_type", "Service this belongs to"],
-          ["title", "text", "What it is, e.g. Diwali offer reel"],
-          ["quantity", "number", "How many units, usually 1"],
-          ["due_date", "date", "YYYY-MM-DD"],
-          ["assigned_to", "ref:Team", "Team member ID, e.g. TM-002"],
-          ["status", "list:deliverable_status", "Planned, In progress, Review, Done, Delayed, Archived"],
-          ["done_date", "date", "YYYY-MM-DD, filled when Done"],
-          ["link", "text", "Link to the file or post"]
+          ["reminder_id", "id", "Unique ID, e.g. RM-001"],
+          ["client_id", "ref:Clients", "Client, if any"],
+          ["text", "text", "What to remember"],
+          ["due_date", "date", "When, YYYY-MM-DD"],
+          ["owner", "ref:Team", "Who it is for"],
+          ["status", "list:reminder_status", "Open, Done, Snoozed or Archived"]
         ]
       },
       "Team": {
@@ -60,89 +70,116 @@
         "columns": [
           ["member_id", "id", "Unique ID, e.g. TM-001"],
           ["name", "text", "Name"],
-          ["role", "list:role", "Owner, Admin, Contributor or Viewer"],
-          ["job", "text", "e.g. Graphic designer, Video editor"],
+          ["role", "list:role", "Admin, Salesperson or Service Team"],
+          ["job", "text", "e.g. Graphic designer"],
           ["kind", "list:member_kind", "Person or Agent"],
-          ["telegram_id", "text", "Numeric Telegram user ID, as text"],
+          ["telegram_id", "text", "Telegram user ID for the bot"],
           ["email", "text", "Email"],
           ["active", "list:yes_no", "Yes or No"]
-        ]
-      },
-      "Reminders": {
-        "id": "reminder_id", "prefix": "RM-", "pad": 4,
-        "columns": [
-          ["reminder_id", "id", "Unique ID, e.g. RM-0001"],
-          ["client_id", "ref:Clients", "Client, optional"],
-          ["text", "text", "What to be reminded about"],
-          ["due_date", "date", "YYYY-MM-DD"],
-          ["owner", "ref:Team", "Who gets reminded"],
-          ["status", "list:reminder_status", "Open, Done, Snoozed, Archived"]
         ]
       },
       "Change log": {
         "id": "log_id", "prefix": "LG-", "pad": 6, "system": true,
         "columns": [
-          ["log_id", "id", "Written by the data link"],
-          ["timestamp", "text", "ISO time"],
-          ["actor_id", "text", "Team member ID"],
-          ["channel", "text", "App, Telegram, API or Claude"],
-          ["action", "text", "create, update or archive"],
-          ["table", "text", "Tab name"],
-          ["record_id", "text", "Changed record"],
-          ["before", "text", "JSON before"],
-          ["after", "text", "JSON after"]
+          ["log_id", "id", "Unique ID"],
+          ["timestamp", "text", "When"],
+          ["actor_id", "text", "Who (member_id)"],
+          ["channel", "text", "App, Telegram, API, System"],
+          ["action", "text", "create, update, delete, approve ..."],
+          ["table", "text", "Table"],
+          ["record_id", "text", "Record"],
+          ["before", "text", "Values before (money tables: private)"],
+          ["after", "text", "Values after (money tables: private)"]
         ]
       }
     },
     "Finance": {
-      "Contracts": {
-        "id": "contract_id", "prefix": "CT-", "pad": 3,
+      "Services": {
+        "id": "service_id", "prefix": "SV-", "pad": 3,
         "columns": [
-          ["contract_id", "id", "Unique ID, e.g. CT-001"],
-          ["client_id", "ref:Clients", "Client ID from the Operations sheet"],
-          ["service_type", "list:service_type", "Service"],
-          ["monthly_fee_inr", "number", "Fee per month in rupees, no commas"],
-          ["billing_cycle", "list:billing_cycle", "Monthly, Quarterly or One-off"],
-          ["start_date", "date", "YYYY-MM-DD"],
-          ["renewal_date", "date", "YYYY-MM-DD"],
-          ["included_units", "text", "What the fee covers, e.g. 12 posts, 4 reels"],
-          ["status", "list:contract_status", "Active, Paused or Ended"]
+          ["service_id", "id", "Unique ID, e.g. SV-001"],
+          ["client_id", "ref:Clients", "Client"],
+          ["service", "list:service", "One service per record"],
+          ["campaign", "text", "Optional campaign or property, e.g. Crown"],
+          ["contract_type", "list:contract_type", "Monthly, Quarterly, Six-monthly or Yearly"],
+          ["amount_inr", "number", "Fee for one period, paid upfront"],
+          ["included_units", "number", "Units delivered each period (creates tasks), optional"],
+          ["unit", "list:unit", "post, reel, video, shoot ..."],
+          ["start_date", "date", "First period starts, YYYY-MM-DD"],
+          ["next_due_date", "date", "Next period's due date; moves forward automatically"],
+          ["end_date", "date", "Contract end, optional"],
+          ["status", "list:service_status", "Active, Paused or Ended"]
         ]
       },
-      "Invoices": {
-        "id": "invoice_id", "prefix": "INV-", "pad": 4,
+      "Billing periods": {
+        "id": "billing_id", "prefix": "BP-", "pad": 4,
         "columns": [
-          ["invoice_id", "id", "Unique ID, e.g. INV-0001"],
+          ["billing_id", "id", "Unique ID, e.g. BP-0001"],
+          ["service_id", "ref:Services", "Service record"],
           ["client_id", "ref:Clients", "Client"],
-          ["period", "text", "Month billed, YYYY-MM"],
-          ["amount_inr", "number", "Rupees, no commas"],
-          ["issued_date", "date", "YYYY-MM-DD"],
-          ["due_date", "date", "YYYY-MM-DD"],
-          ["status", "list:invoice_status", "Draft, Sent, Paid, Overdue, Cancelled"],
-          ["paid_date", "date", "YYYY-MM-DD"]
+          ["period_start", "date", "Period start (also the due date: fees are upfront)"],
+          ["period_end", "date", "Period end"],
+          ["due_date", "date", "Due date"],
+          ["amount_inr", "number", "Amount due for the period"],
+          ["received_inr", "number", "Paid so far (sum of payments)"],
+          ["status", "list:billing_status", "Kept up to date by the data link"],
+          ["invoice_no", "text", "LWX/yyyy/mm/001 once an invoice is made"],
+          ["invoice_date", "date", "Invoice date"]
+        ]
+      },
+      "Payments": {
+        "id": "payment_id", "prefix": "PY-", "pad": 4,
+        "columns": [
+          ["payment_id", "id", "Unique ID, e.g. PY-0001"],
+          ["billing_id", "ref:Billing periods", "Billing period paid"],
+          ["client_id", "ref:Clients", "Client (filled automatically)"],
+          ["amount_inr", "number", "Amount received"],
+          ["date", "date", "Date received"],
+          ["method", "list:payment_method", "Bank, UPI, Cash or Other"],
+          ["note", "text", "Reference or note"]
+        ]
+      },
+      "Costs": {
+        "id": "cost_id", "prefix": "EX-", "pad": 3,
+        "columns": [
+          ["cost_id", "id", "Unique ID, e.g. EX-001"],
+          ["particular", "text", "What it is, e.g. Canva Pro"],
+          ["category", "list:cost_category", "Salaries, Freelancers, Software ..."],
+          ["amount_inr", "number", "Amount per bill"],
+          ["billing_cycle", "list:cost_cycle", "Monthly, Yearly or One-time; yearly is spread over 12 months"],
+          ["bill_date", "date", "Bill date, YYYY-MM-DD"],
+          ["repeat", "list:yes_no", "Yes: repeats every cycle until end_date"],
+          ["end_date", "date", "Stop repeating after this date, optional"],
+          ["client_id", "ref:Clients", "Client, if the cost is for one client"],
+          ["paid_to", "text", "Vendor or person"]
         ]
       },
       "Cost rates": {
         "id": "rate_id", "prefix": "RT-", "pad": 3,
         "columns": [
           ["rate_id", "id", "Unique ID, e.g. RT-001"],
-          ["service_type", "list:service_type", "Service"],
-          ["unit", "list:unit", "post, video, reel, shoot, month, hour, item"],
-          ["cost_inr", "number", "What one unit costs you, rupees"],
-          ["paid_to", "ref:Team", "Team member ID, optional"],
-          ["effective_from", "date", "YYYY-MM-DD"]
+          ["service", "list:service", "Kind of work"],
+          ["unit", "list:unit", "Per what"],
+          ["cost_inr", "number", "Cost per unit"],
+          ["paid_to", "text", "Who is paid"],
+          ["effective_from", "date", "From this date, YYYY-MM-DD"]
         ]
       },
-      "Expenses": {
-        "id": "expense_id", "prefix": "EX-", "pad": 4,
+      "Change requests": {
+        "id": "cr_id", "prefix": "CR-", "pad": 4, "system": true,
         "columns": [
-          ["expense_id", "id", "Unique ID, e.g. EX-0001"],
-          ["client_id", "ref:Clients", "Client, optional"],
-          ["deliverable_id", "ref:Deliverables", "Deliverable, optional"],
-          ["description", "text", "What it was"],
-          ["amount_inr", "number", "Rupees"],
-          ["date", "date", "YYYY-MM-DD"],
-          ["paid_to", "text", "Person or vendor"]
+          ["cr_id", "id", "Unique ID, e.g. CR-0001"],
+          ["requested_by", "text", "Salesperson member_id"],
+          ["requested_at", "text", "When"],
+          ["table", "text", "Table"],
+          ["record_id", "text", "Record (for updates, and for a new client)"],
+          ["action", "list:cr_action", "Create or Update"],
+          ["proposed", "text", "Proposed values (JSON)"],
+          ["summary", "text", "One line for the Admin"],
+          ["status", "list:cr_status", "Pending, Approved or Rejected"],
+          ["decided_by", "text", "Admin member_id"],
+          ["decided_at", "text", "When"],
+          ["reason", "text", "Reason, if rejected"]
         ]
       }
     }

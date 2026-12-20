@@ -1,11 +1,10 @@
-/* LWX Desk: frontend for the Lighthouseworx Dashboard data link.
+/* LWX Desk v2: Lighthouseworx client, fees, costs and delivery tracker.
    Plain JavaScript, no build step. Talks only to the data link (config.js API_URL). */
 (function () {
   'use strict';
 
   var API = (window.LWX_CONFIG || {}).API_URL || '';
-  var S = { key: null, me: null, meta: null, maps: { Clients: {}, Team: {}, Projects: {} }, route: '', sort: {} };
-  var CLOSED = { Done: 1, Archived: 1 };
+  var S = { key: null, me: null, meta: null, maps: { Clients: {}, Team: {} }, route: '', pending: 0 };
 
   /* ---------- tiny DOM helper (text only, never HTML strings from data) ---------- */
   function h(tag, attrs) {
@@ -16,68 +15,88 @@
       if (v === null || v === undefined || v === false) continue;
       if (k === 'class') el.className = v;
       else if (k.indexOf('on') === 0) el.addEventListener(k.slice(2), v);
-      else if (k === 'html') el.innerHTML = v; // only used with fixed icon strings below
+      else if (k === 'html') el.innerHTML = v; // only fixed icon strings below
       else el.setAttribute(k, v === true ? '' : v);
     }
     for (var i = 2; i < arguments.length; i++) add(el, arguments[i]);
     return el;
   }
   function add(el, c) {
-    if (c === null || c === undefined || c === false) return;
+    if (c === null || c === undefined || c === false || c === '') return;
     if (Array.isArray(c)) { c.forEach(function (x) { add(el, x); }); return; }
     el.appendChild(c.nodeType ? c : document.createTextNode(String(c)));
   }
   function $(id) { return document.getElementById(id); }
   function clear(el) { while (el.firstChild) el.removeChild(el.firstChild); return el; }
 
+  var IC = function (d, w) { return '<svg viewBox="0 0 24 24" width="' + (w || 22) + '" height="' + (w || 22) + '" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">' + d + '</svg>'; };
   var ICON = {
-    clients: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 20V8l8-4 8 4v12"/><path d="M9 20v-6h6v6"/></svg>',
-    tasks: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M9 6h11M9 12h11M9 18h11"/><path d="m3.5 6 1.5 1.5L7.5 5M3.5 12l1.5 1.5L7.5 11M3.5 18l1.5 1.5L7.5 17"/></svg>',
-    fees: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><rect x="3.5" y="5" width="17" height="15" rx="3"/><path d="M3.5 10h17M8 3v4M16 3v4M8 17v-3M12 17v-5M16 17v-2"/></svg>',
-    reports: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 20V11M10 20V6M16 20v-8M22 20H2"/></svg>',
-    spend: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="12" r="8.5"/><path d="M12 3.5V12l6 6"/></svg>',
-    more: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="5" cy="12" r="1.4"/><circle cx="12" cy="12" r="1.4"/><circle cx="19" cy="12" r="1.4"/></svg>',
-    tick: '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12.5 4.5 4.5L19 7.5"/></svg>',
-    plus: '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>',
-    refresh: '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M20 11a8 8 0 1 0-2.3 5.7M20 5v6h-6"/></svg>'
+    home: IC('<path d="M3 11.5 12 4l9 7.5"/><path d="M5.5 10v10h13V10"/><path d="M10 20v-5h4v5"/>'),
+    clients: IC('<circle cx="9" cy="8" r="3.2"/><path d="M3.5 19c.6-3.2 2.8-5 5.5-5s4.9 1.8 5.5 5"/><path d="M16 5.2a3 3 0 0 1 0 5.6M17.5 14.2c1.6.6 2.7 2.2 3 4.8"/>'),
+    fees: IC('<rect x="3" y="6" width="18" height="13" rx="2.5"/><path d="M3 10h18M7 15h4"/>'),
+    tasks: IC('<path d="M9 6h11M9 12h11M9 18h11"/><path d="m3.5 6 1.5 1.5L7.5 5M3.5 12l1.5 1.5L7.5 11M3.5 18l1.5 1.5L7.5 17"/>'),
+    costs: IC('<path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/>'),
+    calendar: IC('<rect x="3.5" y="5" width="17" height="15" rx="2.5"/><path d="M3.5 10h17M8 3v4M16 3v4"/>'),
+    approvals: IC('<path d="M9 12.5 11 14.5 15.5 10"/><path d="M12 3 4.5 6v5.5c0 4.4 3.1 8 7.5 9.5 4.4-1.5 7.5-5.1 7.5-9.5V6z"/>'),
+    reminders: IC('<path d="M6 16V11a6 6 0 1 1 12 0v5l1.5 2h-15z"/><path d="M10 20.5a2 2 0 0 0 4 0"/>'),
+    team: IC('<circle cx="12" cy="8" r="3.5"/><path d="M5 20c.8-3.6 3.6-5.5 7-5.5s6.2 1.9 7 5.5"/>'),
+    more: IC('<circle cx="5" cy="12" r="1.4"/><circle cx="12" cy="12" r="1.4"/><circle cx="19" cy="12" r="1.4"/>'),
+    plus: IC('<path d="M12 5v14M5 12h14"/>', 18),
+    refresh: IC('<path d="M20 11a8 8 0 1 0-2.3 5.7M20 5v6h-6"/>', 18),
+    phone: IC('<path d="M5 4h4l2 5-2.5 1.5a11 11 0 0 0 5 5L15 13l5 2v4a2 2 0 0 1-2 2A16 16 0 0 1 3 6a2 2 0 0 1 2-2z"/>', 16),
+    chat: IC('<path d="M4 20l1.5-4.5A8 8 0 1 1 8.5 19z"/>', 16),
+    doc: IC('<path d="M7 3h7l5 5v13H7z"/><path d="M14 3v5h5M10 13h6M10 17h6"/>', 16),
+    star: '<svg viewBox="0 0 24 24" width="14" height="14" fill="currentColor"><path d="M12 3.5 14.6 9l6 .6-4.5 4 1.3 5.9L12 16.6l-5.4 2.9L7.9 13.6 3.4 9.6l6-.6z"/></svg>'
   };
 
   /* ---------- formatting ---------- */
   function inr(n) { var v = Math.round(Number(n) || 0); return (v < 0 ? '\u2212' : '') + '\u20b9' + Math.abs(v).toLocaleString('en-IN'); }
-  function todayIso() { var d = new Date(Date.now() + 5.5 * 3600e3); return d.toISOString().slice(0, 10); }
+  function lakh(n) {
+    var v = Math.round(Number(n) || 0), a = Math.abs(v), s = v < 0 ? '\u2212' : '';
+    if (a >= 1e7) return s + '\u20b9' + (a / 1e7).toFixed(1).replace(/\.0$/, '') + 'Cr';
+    if (a >= 1e5) return s + '\u20b9' + (a / 1e5).toFixed(1).replace(/\.0$/, '') + 'L';
+    if (a >= 1e3) return s + '\u20b9' + Math.round(a / 1e3) + 'K';
+    return s + '\u20b9' + a;
+  }
+  function todayIso() { return new Date(Date.now() + 5.5 * 3600e3).toISOString().slice(0, 10); }
   function addDays(iso, n) { var d = new Date(iso + 'T12:00:00Z'); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); }
+  function monthAdd(ym, n) { var y = +ym.slice(0, 4), m = +ym.slice(5, 7) - 1 + n; y += Math.floor(m / 12); m = ((m % 12) + 12) % 12; return y + '-' + ('0' + (m + 1)).slice(-2); }
+  function monthName(m, long) { return new Date(m + '-15T00:00:00Z').toLocaleDateString('en-IN', { month: long ? 'long' : 'short', timeZone: 'UTC' }) + (long ? ' ' + m.slice(0, 4) : ''); }
   function nice(iso) {
     if (!iso) return '';
     var t = todayIso();
     if (iso === t) return 'Today';
     if (iso === addDays(t, 1)) return 'Tomorrow';
     if (iso === addDays(t, -1)) return 'Yesterday';
-    var d = new Date(iso + 'T12:00:00Z');
-    return d.toLocaleDateString('en-IN', { day: 'numeric', month: 'short', timeZone: 'UTC' }) + (iso.slice(0, 4) !== t.slice(0, 4) ? ' ' + iso.slice(0, 4) : '');
+    return new Date(iso + 'T12:00:00Z').toLocaleDateString('en-IN', { day: 'numeric', month: 'short', timeZone: 'UTC' }) + (iso.slice(0, 4) !== t.slice(0, 4) ? ' ' + iso.slice(0, 4) : '');
   }
+  function pct(a, b) { if (!b) return a ? 'new' : ''; var p = Math.round((a - b) / b * 100); return (p > 0 ? '+' : p < 0 ? '\u2212' : '') + Math.abs(p) + '%'; }
   function pill(text, extra) { return h('span', { class: 'pill ' + String(text).replace(/\s+/g, '-') + (extra ? ' ' + extra : '') }, text); }
   function cname(id) { return (S.maps.Clients[id] || {}).name || id || ''; }
   function mname(id) { return (S.maps.Team[id] || {}).name || id || ''; }
-  function isOwner() { return S.me && S.me.role === 'Owner'; }
-  function rank() { return { Viewer: 1, Contributor: 2, Admin: 3, Owner: 4 }[S.me && S.me.role] || 0; }
-  function canMoney() { return isOwner() || (S.me && S.me.finance); }
+  function role() { return S.me ? S.me.role : ''; }
+  function isAdmin() { return role() === 'Admin'; }
+  function isSales() { return role() === 'Salesperson'; }
+  function seesMoney() { return isAdmin() || isSales(); }
 
   function toast(msg) {
     var t = $('toast'); t.textContent = msg; t.hidden = false;
-    clearTimeout(toast._t); toast._t = setTimeout(function () { t.hidden = true; }, 2600);
+    clearTimeout(toast._t); toast._t = setTimeout(function () { t.hidden = true; }, 2800);
   }
   function banner(msg) { var b = $('banner'); b.textContent = msg || ''; b.hidden = !msg; }
+  // What to say after a write: a salesperson's change waits for an Admin.
+  function saved(res, done) { toast(res && res.pending_approval ? 'Sent to an Admin for approval' : done || 'Saved'); if (res && res.pending_approval) S.pending++; }
 
   /* ---------- data link ---------- */
   function api(action, params, opts) {
     opts = opts || {};
-    var cacheKey = 'lwx_c_' + action + JSON.stringify(params || {});
+    var cacheKey = 'lwx2_c_' + action + JSON.stringify(params || {});
     return fetch(API, {
       method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, redirect: 'follow',
       body: JSON.stringify({ key: S.key, action: action, params: params || {}, channel: 'App' })
     }).then(function (r) { return r.json(); }).then(function (res) {
       if (!res.ok) {
-        if (res.error === 'unauthorized') { signOut(res.message); }
+        if (res.error === 'unauthorized') signOut(res.message);
         var e = new Error(res.message || res.error); e.code = res.error; throw e;
       }
       if (opts.cache) { try { localStorage.setItem(cacheKey, JSON.stringify({ at: Date.now(), data: res.data })); } catch (x) { } }
@@ -86,780 +105,903 @@
     }).catch(function (err) {
       if (err.code) throw err;
       var hit = opts.cache && localStorage.getItem(cacheKey);
-      if (hit) {
-        var c = JSON.parse(hit);
-        banner('Offline: showing data from ' + new Date(c.at).toLocaleString('en-IN'));
-        return c.data;
-      }
+      if (hit) { var c = JSON.parse(hit); banner('Offline: showing data from ' + new Date(c.at).toLocaleString('en-IN')); return c.data; }
       throw new Error('Cannot reach the data link. Check your connection.');
     });
   }
 
   function loadMaps() {
-    return Promise.all([
-      api('list', { table: 'Clients' }, { cache: true }),
-      api('list', { table: 'Team' }, { cache: true }),
-      api('list', { table: 'Projects' }, { cache: true })
-    ]).then(function (r) {
-      ['Clients', 'Team', 'Projects'].forEach(function (t, i) {
-        S.maps[t] = {}; var idc = { Clients: 'client_id', Team: 'member_id', Projects: 'project_id' }[t];
-        r[i].rows.forEach(function (x) { S.maps[t][x[idc]] = x; });
-      });
+    return Promise.all([api('list', { table: 'Clients' }, { cache: true }), api('list', { table: 'Team' }, { cache: true })]).then(function (r) {
+      S.maps.Clients = {}; r[0].rows.forEach(function (x) { S.maps.Clients[x.client_id] = x; });
+      S.maps.Team = {}; r[1].rows.forEach(function (x) { S.maps.Team[x.member_id] = x; });
     });
   }
 
   /* ---------- sign in ---------- */
-  function signOut(msg) {
-    localStorage.removeItem('lwx_key'); S.key = null; S.me = null;
-    renderSignIn(msg);
-  }
+  function signOut(msg) { localStorage.removeItem('lwx_key'); S.key = null; S.me = null; renderSignIn(msg); }
 
   function renderSignIn(msg) {
-    $('nav').hidden = true; $('top').hidden = true;
+    document.body.classList.add('signed-out');
     var input = h('input', { type: 'password', placeholder: 'Paste your access key or sign-in link', autocomplete: 'off', 'aria-label': 'Access key' });
-    var v = clear($('view'));
-    v.appendChild(h('div', { class: 'signin card', style: 'padding:28px' },
-      h('div', { class: 'mark' }, 'L'),
-      h('h2', { style: 'margin:0 0 6px' }, 'LWX Desk'),
-      h('p', { class: 'muted', style: 'margin:0 0 18px' }, msg || 'Sign in with the personal link or key Anurag sent you.'),
-      h('label', { class: 'field', style: 'text-align:left' }, input),
-      h('button', { class: 'btn primary', style: 'width:100%', onclick: function () {
-        var val = input.value.trim(); var m = val.match(/[?&]k=([A-Za-z0-9]+)/); if (m) val = m[1];
-        if (val.length < 20) { toast('That does not look like a key'); return; }
-        localStorage.setItem('lwx_key', val); S.key = val; boot();
-      } }, 'Sign in')));
+    var go2 = function () {
+      var val = input.value.trim(); var m = val.match(/[?&]k=([A-Za-z0-9]+)/); if (m) val = m[1];
+      if (val.length < 20) { toast('That does not look like a key'); return; }
+      localStorage.setItem('lwx_key', val); S.key = val; boot();
+    };
+    input.addEventListener('keydown', function (e) { if (e.key === 'Enter') go2(); });
+    clear($('view')).appendChild(h('div', { class: 'signin' },
+      h('img', { src: 'logo.svg', alt: 'Lighthouse', class: 'signin-logo' }),
+      h('p', { class: 'signin-sub' }, 'Clients, fees and delivery, in one place.'),
+      h('div', { class: 'card signin-card' },
+        h('p', { class: 'muted', style: 'margin:0 0 14px' }, msg || 'Sign in with the personal link or key Anurag sent you.'),
+        h('label', { class: 'field' }, input),
+        h('button', { class: 'btn primary', style: 'width:100%', onclick: go2 }, 'Sign in'))));
   }
 
   /* ---------- shell ---------- */
-  function tabsFor() {
-    if (canMoney()) return [['clients', 'Clients'], ['tasks', 'Tasks'], ['fees', 'Fees'], ['reports', 'Reports'], ['spend', 'Spend']];
-    return [['clients', 'Clients'], ['tasks', 'Tasks'], ['more', 'More']];
+  // [route, label, on the phone bar?]
+  function screens() {
+    if (isAdmin()) return [['home', 'Home', 1], ['clients', 'Clients', 1], ['fees', 'Fees', 1], ['tasks', 'Tasks', 1], ['costs', 'Costs'], ['calendar', 'Calendar'], ['approvals', 'Approvals'], ['reminders', 'Reminders'], ['team', 'Team']];
+    if (isSales()) return [['home', 'Home', 1], ['clients', 'Clients', 1], ['fees', 'Fees', 1], ['tasks', 'Tasks', 1], ['calendar', 'Calendar'], ['approvals', 'My requests'], ['reminders', 'Reminders']];
+    return [['home', 'Home', 1], ['tasks', 'Tasks', 1], ['reminders', 'Reminders', 1]];
   }
 
   function renderTabs() {
-    var nav = clear($('tabs')), cur = S.route.split('/')[0];
-    tabsFor().forEach(function (t) {
-      nav.appendChild(h('button', { 'aria-current': cur === t[0] ? 'page' : null, onclick: function () { go(t[0]); } },
-        h('span', { html: ICON[t[0]] }), t[1]));
+    var nav = clear($('tabs')), cur = S.route.split('/')[0], list = screens();
+    var hasMore = list.some(function (t) { return !t[2]; });
+    list.forEach(function (t) {
+      var badge = t[0] === 'approvals' && S.pending ? h('b', { class: 'badge' }, String(S.pending)) : '';
+      nav.appendChild(h('button', { class: t[2] ? 'primary-tab' : 'side-only', 'aria-current': cur === t[0] ? 'page' : null, onclick: function () { go(t[0]); } },
+        h('span', { class: 'ti', html: ICON[t[0]] }), h('span', { class: 'tl' }, t[1]), badge));
     });
+    if (hasMore) {
+      var inMore = list.some(function (t) { return !t[2] && t[0] === cur; }) || cur === 'more';
+      nav.appendChild(h('button', { class: 'phone-only', 'aria-current': inMore ? 'page' : null, onclick: function () { go('more'); } },
+        h('span', { class: 'ti', html: ICON.more }), h('span', { class: 'tl' }, 'More'), S.pending && isAdmin() ? h('b', { class: 'badge' }, String(S.pending)) : ''));
+    }
+    $('who').textContent = S.me.name + ' \u00b7 ' + S.me.role;
+    $('who').onclick = function () { go('more'); }; $('who').title = 'Your account and sign out';
   }
 
   function go(route) { if (location.hash !== '#' + route) location.hash = route; else render(); }
 
-  function setTop(title, actions) {
+  function setTop(title, actions, sub) {
     $('title').textContent = title;
+    $('subtitle').textContent = sub || '';
     var a = clear($('top-actions'));
     (actions || []).forEach(function (x) { a.appendChild(x); });
-    a.appendChild(h('button', { class: 'icon-btn', 'aria-label': 'Refresh', onclick: function () { render(); }, html: ICON.refresh }));
-    if (!tabsFor().some(function (t) { return t[0] === 'more'; })) a.appendChild(h('button', { class: 'icon-btn' + (S.route.indexOf('more') === 0 ? ' on' : ''), 'aria-label': 'Records, team and settings', onclick: function () { go('more'); }, html: ICON.more }));
+    a.appendChild(h('button', { class: 'icon-btn', 'aria-label': 'Refresh', title: 'Refresh', onclick: function () { render(); }, html: ICON.refresh }));
     document.title = title + ' \u00b7 LWX Desk';
   }
+  function addBtn(text, fn) { return h('button', { class: 'btn primary', onclick: fn }, h('span', { html: ICON.plus }), h('span', { class: 'btn-label' }, text)); }
 
-  function loading(v) { clear(v); for (var i = 0; i < 4; i++) v.appendChild(h('div', { class: 'skeleton' })); }
-  function failed(v, err) { clear(v).appendChild(h('div', { class: 'card', style: 'padding:16px' }, h('strong', {}, 'Could not load. '), err.message)); }
+  function loading(v) { clear(v); v.appendChild(h('div', { class: 'tiles' }, [1, 2, 3, 4].map(function () { return h('div', { class: 'skeleton tile-sk' }); }))); for (var i = 0; i < 3; i++) v.appendChild(h('div', { class: 'skeleton' })); }
+  function failed(v, err) { clear(v).appendChild(h('div', { class: 'card pad' }, h('strong', {}, 'Could not load. '), err.message)); }
 
   function render() {
-    S.route = (location.hash || '#clients').slice(1);
+    S.route = (location.hash || '#home').slice(1);
     var parts = S.route.split('/'), v = $('view');
+    var allowed = screens().map(function (t) { return t[0]; }).concat(['more']);
+    if (allowed.indexOf(parts[0]) < 0) { go('home'); return; }
     renderTabs();
     window.scrollTo(0, 0);
-    var views = { clients: viewClients, tasks: viewTasks, fees: viewFees, reports: viewReports, spend: viewSpend, more: viewMore };
-    (views[parts[0]] || viewClients)(v, parts.slice(1));
+    var views = { home: viewHome, clients: viewClients, fees: viewFees, tasks: viewTasks, costs: viewCosts, calendar: viewCalendar,
+      approvals: viewApprovals, reminders: viewReminders, team: viewTeam, more: viewMore };
+    views[parts[0]](v, parts.slice(1));
   }
 
   /* ---------- shared pieces ---------- */
-  function deliverableRow(d, after) {
-    var done = d.status === 'Done';
-    var late = !done && d.due_date && d.due_date < todayIso();
-    var chk = h('button', { class: 'check' + (done ? ' on' : ''), 'aria-label': done ? 'Mark not done' : 'Mark done', html: ICON.tick });
-    var canEdit = rank() >= 3 || (rank() === 2 && d.assigned_to === S.me.member_id);
-    chk.disabled = !canEdit;
-    chk.addEventListener('click', function (e) {
-      e.stopPropagation();
-      chk.classList.toggle('on');
-      api('update', { table: 'Deliverables', id: d.deliverable_id, changes: { status: done ? 'In progress' : 'Done' } })
-        .then(function () { toast(done ? 'Reopened' : 'Done \u2713'); (after || render)(); })
-        .catch(function (err) { chk.classList.toggle('on'); toast(err.message); });
-    });
-    return h('li', { class: 'row tap', onclick: function () { editRecord('Deliverables', d, after); } },
-      chk,
-      h('div', { class: 'main' },
-        h('div', { class: 't' }, d.title || d.service_type),
-        h('div', { class: 's' }, [cname(d.client_id), d.service_type, d.quantity > 1 ? d.quantity + ' units' : '', d.assigned_to ? mname(d.assigned_to) : ''].filter(Boolean).join(' \u00b7 '))),
-      h('div', { class: 'end' }, d.due_date ? pill(nice(d.due_date), late ? 'late' : (d.due_date <= addDays(todayIso(), 2) && !done ? 'soon' : '')) : pill(d.status)));
+  function card(title, body, extra, cls) {
+    return h('section', { class: 'card' + (cls ? ' ' + cls : '') }, title ? h('h3', {}, h('span', {}, title), extra || '') : '', body);
   }
-
-  function card(title, items, empty, extra) {
-    return h('div', { class: 'card' }, h('h3', {}, h('span', {}, title), extra || ''),
-      items.length ? h('ul', { class: 'list' }, items) : h('div', { class: 'empty' }, empty));
-  }
-  function tile(k, val, alert, sub) {
-    return h('div', { class: 'tile' + (alert ? ' alert' : '') }, h('div', { class: 'k' }, k), h('div', { class: 'v' }, val), sub ? h('div', { class: 'sub' }, sub) : '');
-  }
-  function lakh(n) {
-    var v = Math.round(Number(n) || 0), a = Math.abs(v), s = v < 0 ? '\u2212' : '';
-    if (a >= 1e7) return s + '\u20b9' + (a / 1e7).toFixed(a >= 1e8 ? 0 : 1).replace(/\.0$/, '') + 'Cr';
-    if (a >= 1e5) return s + '\u20b9' + (a / 1e5).toFixed(a >= 1e6 ? 0 : 1).replace(/\.0$/, '') + 'L';
-    if (a >= 1e3) return s + '\u20b9' + Math.round(a / 1e3) + 'K';
-    return s + '\u20b9' + a;
-  }
-  function monthName(m, long) { return new Date(m + '-15T00:00:00Z').toLocaleDateString('en-IN', { month: long ? 'long' : 'short', timeZone: 'UTC' }); }
-
-  // A filter bar: each item is [key, label, options] (options: [[value, text]]), plus optional search box and a Clear button.
-  function filterBar(state, items, onChange, opts) {
+  function list(items, empty) { return items.length ? h('ul', { class: 'list' }, items) : h('div', { class: 'empty' }, empty || 'Nothing here.'); }
+  function tile(k, val, opts) {
     opts = opts || {};
-    var active = Object.keys(state).some(function (k) { return state[k] && !(opts.defaults && opts.defaults[k] === state[k]); });
-    var bar = h('div', { class: 'toolbar filters' });
-    if (opts.search) {
-      var s = h('input', { type: 'search', placeholder: opts.search, 'aria-label': opts.search, value: state.q || '' });
-      s.addEventListener('input', function () { state.q = s.value; clearTimeout(s._t); s._t = setTimeout(function () { onChange(true); }, 250); });
-      bar.appendChild(s);
-    }
-    items.forEach(function (it) {
-      var sel = h('select', { 'aria-label': it[1], class: state[it[0]] ? 'on' : null, onchange: function () { state[it[0]] = sel.value; onChange(); } },
-        h('option', { value: '' }, it[1]), it[2].map(function (o) { return h('option', { value: o[0] }, o[1]); }));
-      sel.value = state[it[0]] || '';
-      bar.appendChild(sel);
-    });
-    if (opts.extra) add(bar, opts.extra);
-    if (active) bar.appendChild(h('button', { class: 'btn ghost small clear', onclick: function () {
-      Object.keys(state).forEach(function (k) { state[k] = opts.defaults && opts.defaults[k] !== undefined ? opts.defaults[k] : ''; }); onChange();
-    } }, '\u2715 Clear filters'));
-    return bar;
+    return h('div', { class: 'tile' + (opts.tone ? ' ' + opts.tone : '') + (opts.onclick ? ' tap' : ''), onclick: opts.onclick || null },
+      h('div', { class: 'k' }, k), h('div', { class: 'v num' }, val), opts.sub ? h('div', { class: 'sub' }, opts.sub) : '');
   }
-  function clientOptions() {
-    return Object.keys(S.maps.Clients).map(function (k) { return [k, S.maps.Clients[k].name]; }).sort(function (a, b) { return a[1].localeCompare(b[1]); });
+  function trend(a, b, label) {
+    var p = pct(a, b); if (!p) return label || '';
+    var up = a >= b;
+    return h('span', {}, h('span', { class: up ? 'up' : 'down' }, (up ? '\u25b2 ' : '\u25bc ') + p.replace(/^[+\u2212]/, '')), ' ', label || '');
   }
-  function serviceOptions() { return S.meta.lists.service_type.map(function (x) { return [x, x]; }); }
-  function yearPicker(year, key) {
-    var y = Number(year);
-    var step = function (d) { sessionStorage.setItem(key, String(y + d)); render(); };
-    return h('div', { class: 'seg year' },
-      h('button', { 'aria-label': 'Previous year', onclick: function () { step(-1); } }, '\u2039'),
-      h('button', { 'aria-pressed': 'true' }, String(y)),
-      h('button', { 'aria-label': 'Next year', onclick: function () { step(1); } }, '\u203a'));
+  function monthPicker(m, onPick) {
+    return h('div', { class: 'seg' },
+      h('button', { 'aria-label': 'Previous month', onclick: function () { onPick(monthAdd(m, -1)); } }, '\u2039'),
+      h('button', { 'aria-pressed': 'true', class: 'seg-label' }, monthName(m, true)),
+      h('button', { 'aria-label': 'Next month', onclick: function () { onPick(monthAdd(m, 1)); } }, '\u203a'));
   }
+  function yearPicker(y, onPick) {
+    return h('div', { class: 'seg' },
+      h('button', { 'aria-label': 'Previous year', onclick: function () { onPick(String(+y - 1)); } }, '\u2039'),
+      h('button', { 'aria-pressed': 'true', class: 'seg-label' }, String(y)),
+      h('button', { 'aria-label': 'Next year', onclick: function () { onPick(String(+y + 1)); } }, '\u203a'));
+  }
+  function progress(done, total) {
+    var p = total ? Math.min(done / total * 100, 100) : 0;
+    return h('div', { class: 'progress', role: 'progressbar', 'aria-valuenow': done, 'aria-valuemax': total }, h('i', { style: 'width:' + p + '%' }));
+  }
+  function phoneDigits(p) { var d = String(p || '').replace(/\D/g, ''); if (d.length === 10) d = '91' + d; if (d.length === 11 && d.charAt(0) === '0') d = '91' + d.slice(1); return d; }
+  function waLink(phone, text) { return 'https://wa.me/' + phoneDigits(phone) + '?text=' + encodeURIComponent(text); }
 
-  /* ---------- charts (SVG, drawn from the data) ---------- */
+  /* ---------- charts (SVG drawn from the data) ---------- */
   var NS = 'http://www.w3.org/2000/svg';
   function svgEl(svg, tag, a, text) { var e = document.createElementNS(NS, tag); for (var k in a) if (a[k] !== null && a[k] !== undefined) e.setAttribute(k, a[k]); if (text !== undefined) e.textContent = text; svg.appendChild(e); return e; }
   function niceMax(v) { if (v <= 0) return 1000; var p = Math.pow(10, Math.floor(Math.log10(v))), n = v / p; return (n <= 1 ? 1 : n <= 2 ? 2 : n <= 2.5 ? 2.5 : n <= 5 ? 5 : 10) * p; }
 
-  // Bars per month. series: [{key, label, color, outline}]. stacked: bars stack into one column.
+  // Grouped bars per month. series: [{key, label, color}]
   function barChart(rows, series, o) {
     o = o || {};
     var vw = window.innerWidth || 760, narrow = vw < 600;
-    var W = o.width || Math.round(Math.min(760, Math.max(320, vw - (vw >= 900 ? 300 : 56)))), H = o.height ? (narrow ? Math.round(o.height * 0.9) : o.height) : (narrow ? 220 : 260);
-    var pad = { l: narrow ? 42 : 54, r: 6, t: 14, b: 28 };
-    var tot = function (r) { return o.stacked ? series.reduce(function (s, x) { return s + Math.max(r[x.key] || 0, 0); }, 0) : Math.max.apply(null, series.map(function (x) { return r[x.key] || 0; })); };
-    var max = niceMax(Math.max.apply(null, rows.map(tot).concat([0])));
+    var W = Math.round(Math.min(820, Math.max(320, vw - (vw >= 960 ? 330 : 48)))), H = narrow ? 210 : 250;
+    var pad = { l: narrow ? 40 : 50, r: 4, t: 12, b: 26 };
+    var max = niceMax(Math.max.apply(null, rows.map(function (r) { return Math.max.apply(null, series.map(function (s) { return Math.max(r[s.key] || 0, 0); })); }).concat([0])));
     var svg = document.createElementNS(NS, 'svg');
     svg.setAttribute('viewBox', '0 0 ' + W + ' ' + H); svg.setAttribute('role', 'img'); svg.setAttribute('aria-label', o.label || 'Chart');
     var y = function (v) { return pad.t + (H - pad.t - pad.b) * (1 - v / max); };
-    var m1 = max / 4 / Math.pow(10, Math.floor(Math.log10(max / 4))), steps = [1, 2, 2.5, 5, 10].indexOf(Math.round(m1 * 100) / 100) >= 0 ? 4 : 5;
-    for (var i = 0; i <= steps; i++) {
-      var v = max * i / steps;
-      svgEl(svg, 'line', { x1: pad.l, x2: W - pad.r, y1: y(v), y2: y(v), stroke: 'var(--line)', 'stroke-dasharray': i ? '3 4' : null });
+    for (var i = 0; i <= 4; i++) {
+      var v = max * i / 4;
+      svgEl(svg, 'line', { x1: pad.l, x2: W - pad.r, y1: y(v), y2: y(v), stroke: 'var(--line)', 'stroke-dasharray': i ? '2 4' : null });
       svgEl(svg, 'text', { x: pad.l - 6, y: y(v) + 4, 'text-anchor': 'end', 'font-size': narrow ? 10 : 11, fill: 'var(--faint)' }, lakh(v));
     }
     var slot = (W - pad.l - pad.r) / rows.length;
     rows.forEach(function (r, i) {
-      var x0 = pad.l + i * slot, g = svgEl(svg, 'g', { class: o.onClick ? 'bar-slot' : null });
-      if (o.selected === r.month) svgEl(g, 'rect', { x: x0 + 2, y: pad.t - 6, width: slot - 4, height: H - pad.t - pad.b + 6, rx: 6, fill: 'var(--surface-2)' });
-      if (o.onClick) { g.style.cursor = 'pointer'; g.addEventListener('click', function () { o.onClick(r); }); svgEl(g, 'rect', { x: x0, y: 0, width: slot, height: H, fill: 'transparent' }); }
-      if (o.stacked) {
-        var base = 0, bw = Math.min(slot * 0.56, 34), bx = x0 + (slot - bw) / 2;
-        series.forEach(function (s) {
-          var val = Math.max(r[s.key] || 0, 0); if (!val) return;
-          svgEl(g, 'rect', { x: bx, y: y(base + val), width: bw, height: y(base) - y(base + val), fill: s.color }).appendChild(document.createElementNS(NS, 'title')).textContent = monthName(r.month) + ' ' + s.label + ' ' + inr(val);
-          base += val;
-        });
-      } else {
-        var n = series.length, gw = Math.min(slot * 0.78, 60), bw2 = gw / n, gx = x0 + (slot - gw) / 2;
-        series.forEach(function (s, j) {
-          var val = Math.max(r[s.key] || 0, 0), bx2 = gx + j * bw2 + 1, w = bw2 - 2;
-          var a = { x: bx2, y: y(val), width: w, height: Math.max(y(0) - y(val), val ? 1 : 0), rx: 2, fill: s.outline ? 'none' : s.color };
-          if (s.outline) { a.stroke = s.color; a['stroke-width'] = 1.5; a['stroke-dasharray'] = r.future ? '3 3' : null; }
-          if (r.future && !s.outline) a['fill-opacity'] = 0.35;
-          svgEl(g, 'rect', a).appendChild(document.createElementNS(NS, 'title')).textContent = monthName(r.month) + ' ' + s.label + ' ' + inr(val);
-        });
-      }
-      svgEl(g, 'text', { x: x0 + slot / 2, y: H - 10, 'text-anchor': 'middle', 'font-size': narrow ? 10.5 : 12, fill: o.selected === r.month ? 'var(--text)' : 'var(--muted)', 'font-weight': o.selected === r.month ? 700 : 400 }, monthName(r.month));
-    });
-    var legend = h('div', { class: 'legend' }, series.map(function (s) {
-      return h('span', {}, h('i', { style: s.outline ? 'border:1.5px solid ' + s.color + ';background:none' : 'background:' + s.color }), s.label);
-    }));
-    return h('div', { class: 'chart' }, svg, legend, o.note ? h('div', { class: 'muted chart-note' }, o.note) : '');
-  }
-
-  // Ranked horizontal bars, for cost centres and similar lists.
-  function hbars(items, o) {
-    o = o || {};
-    var max = Math.max.apply(null, items.map(function (x) { return x.amount; }).concat([1]));
-    var total = items.reduce(function (s, x) { return s + x.amount; }, 0);
-    return h('ul', { class: 'hbars' }, items.slice(0, o.limit || 12).map(function (x) {
-      return h('li', { onclick: o.onClick ? function () { o.onClick(x); } : null, style: o.onClick ? 'cursor:pointer' : null },
-        h('div', { class: 'hb-top' }, h('span', { class: 'hb-name' }, x.name), h('span', { class: 'num' }, (o.fmt || inr)(x.amount), h('span', { class: 'muted' }, total ? '  ' + Math.round(x.amount / total * 100) + '%' : ''))),
-        h('div', { class: 'hb-track' }, h('div', { class: 'hb-fill', style: 'width:' + Math.max(x.amount / max * 100, 1) + '%;background:' + (o.color || 'var(--accent)') })));
-    }));
-  }
-
-  /* ---------- Clients (first screen) ---------- */
-  function viewClients(v, rest) {
-    setTop('Clients', rank() >= 3 ? [h('button', { class: 'btn primary', onclick: function () { addClient(); } }, h('span', { html: ICON.plus }), 'Add client')] : []);
-    if (rest[0]) return clientPage(v, rest[0]);
-    loading(v);
-    var f = JSON.parse(sessionStorage.getItem('lwx_cf') || 'null') || { q: '', status: 'Active', industry: '', city: '', service: '' };
-    var reqs = [loadMaps(), api('list', { table: 'Deliverables' }, { cache: true })];
-    if (canMoney()) reqs.push(api('list', { table: 'Contracts' }, { cache: true }));
-    Promise.all(reqs).then(function (r) {
-      var dels = r[1].rows, contracts = canMoney() ? r[2].rows : [];
-      var clients = Object.keys(S.maps.Clients).map(function (k) { return S.maps.Clients[k]; });
-      var uniq = function (k) { var s = {}; clients.forEach(function (c) { if (c[k]) s[c[k]] = 1; }); return Object.keys(s).sort().map(function (x) { return [x, x]; }); };
-      var t = todayIso();
-      var stats = {};
-      clients.forEach(function (c) { stats[c.client_id] = { fee: 0, services: [], open: 0, late: 0, renewal: '' }; });
-      contracts.forEach(function (k) {
-        var s = stats[k.client_id]; if (!s || k.status !== 'Active') return;
-        s.fee += Number(k.monthly_fee_inr) || 0; if (s.services.indexOf(k.service_type) < 0) s.services.push(k.service_type);
-        if (k.renewal_date && k.renewal_date >= t && (!s.renewal || k.renewal_date < s.renewal)) s.renewal = k.renewal_date;
+      var x0 = pad.l + i * slot, g = svgEl(svg, 'g', {});
+      if (o.selected === r.month) svgEl(g, 'rect', { x: x0 + 1, y: pad.t - 6, width: slot - 2, height: H - pad.t - pad.b + 6, rx: 6, fill: 'var(--surface-2)' });
+      if (o.onClick) { g.style.cursor = 'pointer'; g.addEventListener('click', function () { o.onClick(r); }); }
+      svgEl(g, 'rect', { x: x0, y: 0, width: slot, height: H, fill: 'transparent' });
+      var n = series.length, gw = Math.min(slot * 0.8, 56), bw = gw / n, gx = x0 + (slot - gw) / 2;
+      series.forEach(function (s, j) {
+        var val = r[s.key] || 0, top = val >= 0 ? y(val) : y(0), hgt = Math.abs(y(0) - y(Math.max(val, 0))) || (val ? 1 : 0);
+        if (val < 0) { top = y(0); hgt = 2; }
+        var rect = svgEl(g, 'rect', { x: gx + j * bw + 1, y: top, width: Math.max(bw - 2, 2), height: hgt, rx: 2, fill: val < 0 ? 'var(--bad)' : s.color, 'fill-opacity': r.future ? 0.35 : 1 });
+        svgEl(rect, 'title', {}, monthName(r.month) + ' ' + s.label + ': ' + inr(val));
       });
-      dels.forEach(function (d) { var s = stats[d.client_id]; if (!s || CLOSED[d.status]) return; s.open++; if (d.due_date && d.due_date < t) s.late++; });
-      var draw = function (keepFocus) {
-        sessionStorage.setItem('lwx_cf', JSON.stringify(f));
-        var list = clients.filter(function (c) {
+      svgEl(g, 'text', { x: x0 + slot / 2, y: H - 8, 'text-anchor': 'middle', 'font-size': narrow ? 10 : 11.5, fill: o.selected === r.month ? 'var(--text)' : 'var(--muted)', 'font-weight': o.selected === r.month ? 700 : 400 }, monthName(r.month).slice(0, narrow ? 1 : 3));
+    });
+    return h('div', { class: 'chart' }, svg, h('div', { class: 'legend' }, series.map(function (s) { return h('span', {}, h('i', { style: 'background:' + s.color }), s.label); })));
+  }
+
+  // Two figures side by side as bars, for "this vs previous".
+  function compareBars(items) {
+    var max = Math.max.apply(null, items.map(function (x) { return x.value; }).concat([1]));
+    return h('ul', { class: 'hbars' }, items.map(function (x) {
+      return h('li', {}, h('div', { class: 'hb-top' }, h('span', { class: 'hb-name' }, x.label), h('span', { class: 'num' }, inr(x.value))),
+        h('div', { class: 'hb-track' }, h('div', { class: 'hb-fill', style: 'width:' + Math.max(x.value / max * 100, x.value ? 1 : 0) + '%;background:' + x.color })));
+    }));
+  }
+
+  /* ---------- Home ---------- */
+  function viewHome(v) {
+    setTop('Home', [], 'Hello ' + String(S.me.name).split(' ')[0] + ', here is where things stand.');
+    loading(v);
+    Promise.all([api('dashboard', {}, { cache: true }), loadMaps()]).then(function (r) {
+      var d = r[0]; clear(v);
+      if (d.attention) S.pending = d.attention.approvals_pending || 0;
+      renderTabs();
+      if (!d.year_tracker) return homeService(v, d);
+      var yt = d.year_tracker, mt = d.month_tracker;
+      var dueAmt = d.attention.overdue_fees.reduce(function (s, b) { return s + b.balance_inr; }, 0);
+      v.appendChild(h('div', { class: 'tiles' },
+        tile('Collected this year', inr(yt.collected), { sub: trend(yt.collected, yt.previous_year_same_period, 'vs ' + lakh(yt.previous_year_same_period) + ' by now last year'), onclick: function () { go('calendar'); } }),
+        tile('Collected in ' + monthName(mt.month), inr(mt.collected), { sub: trend(mt.collected, mt.previous_month, 'vs ' + lakh(mt.previous_month) + ' in ' + monthName(mt.previous)), onclick: function () { go('fees'); } }),
+        tile('Anchor clients', String(d.anchors.length), { sub: lakh(d.split.anchor.monthly_value) + ' a month', tone: 'brand' }),
+        d.profit ? tile('Profit this year', inr(d.profit.year_profit), { sub: 'after ' + lakh(d.profit.year_costs) + ' costs', tone: d.profit.year_profit < 0 ? 'alert' : '', onclick: function () { go('costs'); } })
+          : tile('Overdue fees', inr(dueAmt), { tone: dueAmt ? 'alert' : '', sub: d.attention.overdue_fees.length + ' period' + (d.attention.overdue_fees.length === 1 ? '' : 's'), onclick: function () { go('fees'); } })));
+
+      var rows = yt.months.map(function (x, i) { return { month: x.month, now: x.collected, prev: yt.previous_months[i].collected, future: x.month > d.month }; });
+      var y = d.year;
+      v.appendChild(h('div', { class: 'grid two-wide' },
+        card('Collected by month', barChart(rows, [{ key: 'now', label: y, color: 'var(--chart)' }, { key: 'prev', label: String(+y - 1), color: 'var(--chart-2)' }],
+          { label: 'Collected by month, ' + y + ' vs ' + (+y - 1), selected: d.month, onClick: function (row) { sessionStorage.setItem('lwx_fm', row.month); go('fees'); } })
+          ).appendChild(h('div', { class: 'muted small chart-foot' }, 'All of ' + (+y - 1) + ': ' + inr(yt.previous_year_total) + '. Tap a month to see its fees.')).parentNode,
+        h('div', { class: 'stack' },
+          card('This month vs last', compareBars([{ label: monthName(mt.month, true), value: mt.collected, color: 'var(--chart)' }, { label: monthName(mt.previous, true), value: mt.previous_month, color: 'var(--chart-2)' }])),
+          card('Revenue split', splitBlock(d.split)))));
+
+      var attention = [];
+      d.attention.overdue_fees.slice(0, 6).forEach(function (b) {
+        attention.push(h('li', { class: 'row tap', onclick: function () { go('clients/' + b.client_id); } },
+          h('div', { class: 'main' }, h('div', { class: 't' }, b.client_name), h('div', { class: 's' }, b.service + (b.campaign ? ' \u00b7 ' + b.campaign : '') + ' \u00b7 due ' + nice(b.due_date))),
+          h('div', { class: 'end' }, h('div', { class: 'num strong' }, inr(b.balance_inr)), pill(b.stage))));
+      });
+      d.attention.renewals.slice(0, 6).forEach(function (b) {
+        attention.push(h('li', { class: 'row tap', onclick: function () { go('clients/' + b.client_id); } },
+          h('div', { class: 'main' }, h('div', { class: 't' }, b.client_name), h('div', { class: 's' }, b.contract_ends ? b.service + ' contract ends ' + nice(b.contract_ends) : b.service + ' renews ' + nice(b.due_date))),
+          h('div', { class: 'end' }, b.contract_ends ? pill('Ends', 'soon') : h('div', { class: 'num' }, inr(b.balance_inr)), b.contract_ends ? '' : pill('Renewal', 'soon'))));
+      });
+      d.attention.overdue_tasks.slice(0, 5).forEach(function (t) {
+        attention.push(h('li', { class: 'row tap', onclick: function () { go('tasks'); } },
+          h('div', { class: 'main' }, h('div', { class: 't' }, t.title), h('div', { class: 's' }, t.client_name + ' \u00b7 ' + t.pending_qty + ' of ' + t.package_qty + ' pending')),
+          h('div', { class: 'end' }, pill('Delivery late', 'late'))));
+      });
+      if (d.attention.approvals_pending) attention.unshift(h('li', { class: 'row tap', onclick: function () { go('approvals'); } },
+        h('div', { class: 'main' }, h('div', { class: 't' }, d.attention.approvals_pending + ' change request' + (d.attention.approvals_pending === 1 ? '' : 's') + (isAdmin() ? ' to approve' : ' waiting for an Admin'))),
+        h('div', { class: 'end' }, pill('Approvals', 'soon'))));
+
+      var anchors = d.anchors.map(function (c) {
+        return h('li', { class: 'row tap', onclick: function () { go('clients/' + c.client_id); } },
+          h('span', { class: 'star', html: ICON.star }),
+          h('div', { class: 'main' }, h('div', { class: 't' }, c.name), h('div', { class: 's' }, (c.salesperson_name ? 'Held by ' + c.salesperson_name + ' \u00b7 ' : '') + inr(c.monthly_value) + ' a month')),
+          h('div', { class: 'end' }, h('div', { class: 'num strong' }, inr(c.collected_ytd)), h('div', { class: 'tiny muted' }, 'this year')));
+      });
+      v.appendChild(h('div', { class: 'grid two' },
+        card('Needs attention', list(attention, 'All clear: nothing overdue, no renewals this week.')),
+        card('Anchor clients', list(anchors, 'No anchor clients yet. A client becomes an anchor at ' + inr(d.split.threshold) + ' a month.'), h('span', { class: 'muted' }, inr(d.split.threshold) + '+/month'))));
+
+      if (d.by_salesperson && d.by_salesperson.length) {
+        v.appendChild(card('By salesperson', h('div', { class: 'scroll-x' }, h('table', { class: 'data' },
+          h('thead', {}, h('tr', {}, h('th', {}, 'Salesperson'), h('th', { class: 'r' }, 'Clients'), h('th', { class: 'r' }, 'Monthly value'), h('th', { class: 'r' }, 'Collected ' + y), h('th', { class: 'r' }, 'Balance due'))),
+          h('tbody', {}, d.by_salesperson.map(function (s) {
+            return h('tr', {}, h('td', {}, s.name), h('td', { class: 'r' }, s.clients), h('td', { class: 'r num' }, inr(s.monthly_value)), h('td', { class: 'r num' }, inr(s.collected_ytd)), h('td', { class: 'r num' + (s.balance_due ? ' bad' : '') }, inr(s.balance_due)));
+          }))))));
+      }
+    }).catch(function (e) { failed(v, e); });
+  }
+
+  function splitBlock(sp) {
+    var total = sp.anchor.monthly_value + sp.regular.monthly_value || 1;
+    var row = function (name, g, color) {
+      return h('div', { class: 'split-row' }, h('div', { class: 'split-name' }, h('i', { style: 'background:' + color }), name, h('span', { class: 'muted' }, ' \u00b7 ' + g.count)),
+        h('div', { class: 'split-nums num' }, h('span', {}, inr(g.monthly_value) + '/mo'), h('span', { class: 'muted' }, inr(g.collected_month) + ' this month'), h('span', { class: 'muted' }, inr(g.collected_ytd) + ' this year')));
+    };
+    return h('div', { class: 'pad' },
+      h('div', { class: 'split-bar' }, h('i', { style: 'width:' + (sp.anchor.monthly_value / total * 100) + '%;background:var(--accent)' }), h('i', { style: 'width:' + (sp.regular.monthly_value / total * 100) + '%;background:var(--chart-2)' })),
+      row('Anchor', sp.anchor, 'var(--accent)'), row('Regular', sp.regular, 'var(--chart-2)'));
+  }
+
+  function homeService(v, d) {
+    var t = d.tasks;
+    v.appendChild(h('div', { class: 'tiles' },
+      tile('Open tasks', String(t.open), { onclick: function () { go('tasks'); } }),
+      tile('Delivery overdue', String(t.overdue.length), { tone: t.overdue.length ? 'alert' : '' }),
+      tile('Due this week', String(t.due_this_week.length)),
+      tile('Units pending', String(t.pending_units), { tone: 'brand' })));
+    v.appendChild(h('div', { class: 'grid two' },
+      card('Delivery overdue', list(t.overdue.map(taskRow), 'Nothing overdue.')),
+      card('Due this week', list(t.due_this_week.map(taskRow), 'Nothing due this week.'))));
+  }
+
+  /* ---------- Clients ---------- */
+  function viewClients(v, rest) {
+    if (rest[0]) return clientPage(v, rest[0]);
+    setTop('Clients', [addBtn('Add client', function () { clientForm(); })]);
+    loading(v);
+    var f = JSON.parse(sessionStorage.getItem('lwx_cf2') || 'null') || { q: '', kind: '', status: 'Active', sp: '', pay: '' };
+    Promise.all([api('clients', {}, { cache: true }), loadMaps()]).then(function (r) {
+      var all = r[0].rows;
+      var draw = function (keep) {
+        sessionStorage.setItem('lwx_cf2', JSON.stringify(f));
+        var rows = all.filter(function (c) {
           if (f.status && c.status !== f.status) return false;
-          if (f.industry && c.industry !== f.industry) return false;
-          if (f.city && c.city !== f.city) return false;
-          if (f.service && stats[c.client_id].services.indexOf(f.service) < 0) return false;
+          if (f.kind === 'Anchor' && !c.anchor) return false;
+          if (f.kind === 'Regular' && c.anchor) return false;
+          if (f.sp && c.salesperson !== f.sp) return false;
+          if (f.pay === 'due' && !c.balance_due) return false;
+          if (f.pay === 'late' && !/Overdue/.test(c.payment_state)) return false;
           if (f.q && JSON.stringify(c).toLowerCase().indexOf(f.q.toLowerCase()) < 0) return false;
           return true;
-        }).sort(function (a, b) { return (stats[b.client_id].fee - stats[a.client_id].fee) || a.name.localeCompare(b.name); });
-        if (keepFocus) { fill(list); return; }
-        clear(v);
-        var items = [['status', 'Any status', S.meta.lists.client_status.map(function (x) { return [x, x]; })], ['industry', 'Any industry', uniq('industry')], ['city', 'Any city', uniq('city')]];
-        if (canMoney()) items.push(['service', 'Any service', serviceOptions()]);
-        v.appendChild(filterBar(f, items, draw, { search: 'Search clients', defaults: { status: 'Active' } }));
-        v.appendChild(h('div', { id: 'client-summary', class: 'summary-line' }));
-        v.appendChild(h('div', { id: 'client-grid', class: 'client-grid' }));
-        fill(list);
-      };
-      var fill = function (list) {
-        var total = list.reduce(function (s, c) { return s + stats[c.client_id].fee; }, 0);
-        var sum = clear($('client-summary'));
-        add(sum, [h('strong', {}, list.length + (list.length === 1 ? ' client' : ' clients')), canMoney() ? ' \u00b7 ' + inr(total) + ' a month in active fees' : '']);
-        var grid = clear($('client-grid'));
-        if (!list.length) { grid.appendChild(h('div', { class: 'card empty-state' }, clients.length ? 'No clients match these filters.' : h('div', {}, h('strong', {}, 'Start by adding your first client.'), h('p', { class: 'muted' }, 'Add their name, then the service and fee they pay. Tasks and fees follow from there.'), rank() >= 3 ? h('button', { class: 'btn primary', onclick: function () { addClient(); } }, 'Add client') : ''))); return; }
-        list.forEach(function (c) {
-          var s = stats[c.client_id];
-          grid.appendChild(h('button', { class: 'client-card', onclick: function () { go('clients/' + c.client_id); } },
-            h('div', { class: 'cc-top' }, h('div', { class: 'cc-name' }, c.name), pill(c.status)),
-            h('div', { class: 'cc-meta' }, [c.industry, c.city].filter(Boolean).join(' \u00b7 ') || '\u00a0'),
-            canMoney() ? h('div', { class: 'cc-fee num' }, s.fee ? inr(s.fee) : '\u2013', h('span', { class: 'muted' }, s.fee ? ' / month' : ' no active fee')) : '',
-            s.services.length ? h('div', { class: 'cc-tags' }, s.services.map(function (x) { return h('span', { class: 'tag' }, x); })) : '',
-            h('div', { class: 'cc-foot' },
-              h('span', {}, s.open + ' open task' + (s.open === 1 ? '' : 's')),
-              s.late ? h('span', { class: 'bad' }, s.late + ' overdue') : '',
-              s.renewal ? h('span', { class: 'muted' }, 'renews ' + nice(s.renewal)) : '')));
+        });
+        if (!keep) {
+          clear(v);
+          var bar = h('div', { class: 'toolbar' });
+          var q = h('input', { type: 'search', placeholder: 'Search clients', 'aria-label': 'Search clients', value: f.q });
+          q.addEventListener('input', function () { f.q = q.value; clearTimeout(q._t); q._t = setTimeout(function () { draw(true); }, 200); });
+          bar.appendChild(q);
+          var sel = function (key, label, opts) {
+            var s = h('select', { 'aria-label': label, class: f[key] ? 'on' : null, onchange: function () { f[key] = s.value; draw(); } }, h('option', { value: '' }, label), opts.map(function (o) { return h('option', { value: o[0] }, o[1]); }));
+            s.value = f[key] || ''; bar.appendChild(s);
+          };
+          sel('status', 'Any status', [['Active', 'Active'], ['Paused', 'Paused'], ['Ended', 'Ended']]);
+          if (seesMoney()) {
+            sel('kind', 'Anchor and regular', [['Anchor', 'Anchor only'], ['Regular', 'Regular only']]);
+            sel('pay', 'Any payment state', [['due', 'Balance due'], ['late', 'Overdue']]);
+          }
+          if (isAdmin()) sel('sp', 'Any salesperson', Object.keys(S.maps.Team).filter(function (k) { return S.maps.Team[k].role === 'Salesperson' || S.maps.Team[k].role === 'Admin'; }).map(function (k) { return [k, S.maps.Team[k].name]; }));
+          v.appendChild(bar);
+          v.appendChild(h('div', { id: 'csum', class: 'summary-line' }));
+          v.appendChild(h('div', { id: 'cgrid', class: 'client-grid' }));
+        }
+        var mv = rows.reduce(function (s, c) { return s + (c.monthly_value || 0); }, 0), due = rows.reduce(function (s, c) { return s + (c.balance_due || 0); }, 0);
+        add(clear($('csum')), [h('strong', {}, rows.length + (rows.length === 1 ? ' client' : ' clients')), seesMoney() ? ' \u00b7 ' + inr(mv) + ' a month' + (due ? ' \u00b7 ' : '') : '', due ? h('span', { class: 'bad' }, inr(due) + ' due') : '']);
+        var grid = clear($('cgrid'));
+        if (!rows.length) {
+          grid.appendChild(h('div', { class: 'card empty-state' }, all.length ? 'No clients match these filters.' :
+            h('div', {}, h('strong', {}, 'Add your first client.'), h('p', { class: 'muted' }, 'Name and phone, then each service they pay for. Billing, renewals and tasks follow from there.'), addBtn('Add client', function () { clientForm(); }))));
+          return;
+        }
+        rows.forEach(function (c) {
+          grid.appendChild(h('button', { class: 'client-card' + (c.anchor ? ' anchor' : ''), onclick: function () { go('clients/' + c.client_id); } },
+            h('div', { class: 'cc-top' }, h('div', { class: 'cc-name' }, c.name), c.approval === 'Awaiting' ? pill('Awaiting approval', 'soon') : c.approval === 'Rejected' ? pill('Rejected', 'late') : c.anchor ? h('span', { class: 'anchor-badge' }, h('span', { html: ICON.star }), 'Anchor') : pill(c.status)),
+            h('div', { class: 'cc-meta' }, [c.salesperson_name, c.city].filter(Boolean).join(' \u00b7 ') || '\u00a0'),
+            seesMoney() ? h('div', { class: 'cc-fee num' }, c.monthly_value ? inr(c.monthly_value) : '\u2013', h('span', { class: 'muted' }, c.monthly_value ? ' / month' : ' no active service')) : '',
+            c.services && c.services.length ? h('div', { class: 'cc-tags' }, c.services.map(function (x) { return h('span', { class: 'tag' }, x); })) : '',
+            seesMoney() ? h('div', { class: 'cc-foot' },
+              c.balance_due ? h('span', { class: /Overdue/.test(c.payment_state) ? 'bad' : 'warn' }, inr(c.balance_due) + ' ' + c.payment_state.toLowerCase()) : h('span', { class: 'good' }, c.payment_state),
+              c.next_due_date ? h('span', { class: 'muted' }, 'next due ' + nice(c.next_due_date)) : '',
+              c.open_tasks ? h('span', { class: 'muted' }, c.open_tasks + ' open task' + (c.open_tasks === 1 ? '' : 's')) : '') : ''));
         });
       };
       draw();
     }).catch(function (e) { failed(v, e); });
-  }
-
-  // Add a client and, optionally, the first service they pay for, in one form.
-  function addClient() {
-    var I = {};
-    var fld = function (name, labelText, el, hint) { I[name] = el; return h('label', { class: 'field' }, h('span', {}, labelText), el, hint ? h('small', {}, hint) : ''); };
-    var sel = function (list, val) { var s = h('select', {}, list.map(function (o) { return h('option', { value: o }, o); })); if (val) s.value = val; return s; };
-    var parts = [
-      h('div', { class: 'form-step' }, '1. Client'),
-      fld('name', 'Client or brand name', h('input', { type: 'text', required: true, placeholder: 'e.g. Ruheen Developers' })),
-      h('div', { class: 'two-col' },
-        fld('industry', 'Industry', h('input', { type: 'text', placeholder: 'Real estate', list: 'dl-industry' })),
-        fld('city', 'City', h('input', { type: 'text', placeholder: 'Jaipur' }))),
-      h('div', { class: 'two-col' },
-        fld('contact_name', 'Contact person', h('input', { type: 'text' })),
-        fld('contact_phone', 'Phone', h('input', { type: 'tel', inputmode: 'tel' }))),
-      h('div', { class: 'two-col' },
-        fld('status', 'Status', sel(S.meta.lists.client_status, 'Active')),
-        fld('start_date', 'Working since', h('input', { type: 'date', value: todayIso() })))
-    ];
-    if (canMoney()) parts.push(
-      h('div', { class: 'form-step' }, '2. What they pay for ', h('span', { class: 'muted' }, '(optional, add more later)')),
-      h('div', { class: 'two-col' },
-        fld('service_type', 'Service', sel([''].concat(S.meta.lists.service_type))),
-        fld('monthly_fee_inr', 'Monthly fee (\u20b9)', h('input', { type: 'number', inputmode: 'numeric', placeholder: '20000' }))),
-      h('div', { class: 'two-col' },
-        fld('billing_cycle', 'Billing', sel(S.meta.lists.billing_cycle, 'Monthly')),
-        fld('renewal_date', 'Renewal date', h('input', { type: 'date' }))),
-      fld('included_units', 'What the fee covers', h('input', { type: 'text', placeholder: '12 posts, 4 reels' })));
-    parts.push(fld('notes', 'Notes', h('textarea', {})));
-    var save = h('button', { class: 'btn primary', onclick: function () {
-      var val = function (k) { return I[k] ? I[k].value.trim() : ''; };
-      if (!val('name')) { toast('Add the client name'); I.name.focus(); return; }
-      var rec = {}; ['name', 'industry', 'city', 'contact_name', 'contact_phone', 'status', 'start_date', 'notes'].forEach(function (k) { if (val(k)) rec[k] = val(k); });
-      var fee = val('monthly_fee_inr'), svc = val('service_type');
-      if ((fee && !svc) || (svc && !fee)) { toast('Give both the service and its monthly fee, or neither'); return; }
-      save.disabled = true; save.textContent = 'Saving\u2026';
-      api('create', { table: 'Clients', record: rec }).then(function (c) {
-        if (!svc) return c;
-        return api('create', { table: 'Contracts', record: { client_id: c.client_id, service_type: svc, monthly_fee_inr: fee, billing_cycle: val('billing_cycle'),
-          start_date: rec.start_date || todayIso(), renewal_date: val('renewal_date'), included_units: val('included_units') } }).then(function () { return c; });
-      }).then(function (c) {
-        closeSheet(); toast('Added ' + c.name);
-        loadMaps().then(function () { go('clients/' + c.client_id); });
-      }).catch(function (e) { save.disabled = false; save.textContent = 'Save client'; toast(e.message); });
-    } }, 'Save client');
-    openSheet('New client', [parts, h('div', { class: 'form-actions' }, h('button', { class: 'btn', onclick: closeSheet }, 'Cancel'), save)]);
   }
 
   function clientPage(v, id) {
     loading(v);
-    loadMaps().then(function () { clear(v); var d = h('div', {}); v.appendChild(d); clientDetail(d, id); }).catch(function (e) { failed(v, e); });
+    setTop('Client', []);
+    Promise.all([api('client', { client_id: id }), loadMaps()]).then(function (r) {
+      var d = r[0], c = d.client; clear(v);
+      var back = h('button', { class: 'btn ghost small', onclick: function () { go('clients'); } }, '\u2190 All clients');
+      setTop(c.name, [seesMoney() ? h('button', { class: 'btn', onclick: function () { editRecord('Clients', c, render); } }, 'Edit') : ''].filter(Boolean),
+        [d.anchor ? 'Anchor client' : seesMoney() ? 'Regular client' : '', c.salesperson_name ? 'held by ' + c.salesperson_name : '', c.city].filter(Boolean).join(' \u00b7 '));
+      v.appendChild(back);
+      if (c.approval === 'Awaiting') v.appendChild(h('div', { class: 'notice' }, 'This client is waiting for an Admin\'s approval. It is left out of totals until then.'));
+      if (c.approval === 'Rejected') v.appendChild(h('div', { class: 'notice bad' }, 'An Admin rejected this client. See My requests for the reason.'));
+      if (d.requests && d.requests.length) v.appendChild(h('div', { class: 'notice' }, d.requests.length + ' change' + (d.requests.length === 1 ? '' : 's') + ' waiting for approval: ' + d.requests.map(function (x) { return x.summary; }).join('; ')));
+
+      var contact = h('div', { class: 'contact-row' },
+        c.phone ? h('a', { class: 'btn small', href: 'tel:' + c.phone }, h('span', { html: ICON.phone }), c.phone) : '',
+        c.phone ? h('a', { class: 'btn small', href: waLink(c.phone, 'Hello ' + (c.contact_name || c.name) + ','), target: '_blank', rel: 'noopener' }, h('span', { html: ICON.chat }), 'WhatsApp') : '',
+        c.contact_name ? h('span', { class: 'muted' }, c.contact_name) : '');
+      if (!seesMoney()) { v.appendChild(card('Tasks', list(d.tasks.map(taskRow), 'No tasks.'))); return; }
+
+      v.appendChild(h('div', { class: 'tiles' },
+        tile('Monthly value', inr(d.monthly_value), { tone: d.anchor ? 'brand' : '', sub: d.anchor ? 'Anchor client' : 'Regular client' }),
+        tile('Balance due', inr(d.balance_due), { tone: d.balance_due ? 'alert' : '' }),
+        tile('Collected this year', inr(d.payments.filter(function (p) { return String(p.date).slice(0, 4) === todayIso().slice(0, 4); }).reduce(function (s, p) { return s + Number(p.amount_inr || 0); }, 0))),
+        d.margin ? tile('Margin this year', d.margin.margin_pct === null ? '\u2013' : d.margin.margin_pct + '%', { sub: inr(d.margin.delivery_cost) + ' delivery cost' }) : tile('Open tasks', String(d.tasks.filter(function (t) { return t.status === 'Open'; }).length))));
+      v.appendChild(contact);
+
+      var svc = d.services.map(function (s) {
+        return h('li', { class: 'row tap', onclick: function () { editRecord('Services', s, render); } },
+          h('div', { class: 'main' }, h('div', { class: 't' }, s.service + (s.campaign ? ' \u00b7 ' + s.campaign : '')),
+            h('div', { class: 's' }, inr(s.amount_inr) + ' ' + s.contract_type.toLowerCase() + (s.contract_type !== 'Monthly' ? ' (' + inr(s.monthly_value) + '/mo)' : '') + (s.included_units ? ' \u00b7 ' + s.included_units + ' ' + s.unit + (Number(s.included_units) === 1 ? '' : 's') : '') + ' \u00b7 next due ' + nice(s.next_due_date) + (s.end_date ? ' \u00b7 ends ' + nice(s.end_date) : ''))),
+          h('div', { class: 'end' }, pill(s.status)));
+      });
+      v.appendChild(card('Services', list(svc, 'No services yet.'), h('button', { class: 'btn small', onclick: function () { serviceForm(c); } }, '+ Add service')));
+
+      v.appendChild(card('Billing', billingTable(d.billing, c, render)));
+      v.appendChild(h('div', { class: 'grid two' },
+        card('Tasks', list(d.tasks.map(taskRow), 'No tasks.'), h('button', { class: 'btn small', onclick: function () { editRecord('Tasks', null, render, { client_id: c.client_id }); } }, '+ Task')),
+        card('Payments', list(d.payments.map(function (p) {
+          return h('li', { class: 'row' }, h('div', { class: 'main' }, h('div', { class: 't num' }, inr(p.amount_inr)), h('div', { class: 's' }, nice(p.date) + ' \u00b7 ' + p.method + (p.note ? ' \u00b7 ' + p.note : '') + ' \u00b7 ' + p.billing_id)),
+            isAdmin() ? h('button', { class: 'btn ghost small danger', onclick: function () {
+              if (!confirm('Delete this payment of ' + inr(p.amount_inr) + '? Use only for a wrong entry.')) return;
+              api('delete', { table: 'Payments', id: p.payment_id }).then(function () { toast('Deleted'); render(); }).catch(function (e) { toast(e.message); });
+            } }, 'Delete') : '');
+        }), 'No payments yet.'))));
+      v.appendChild(card('Reminders', list(d.reminders.map(reminderRow), 'No reminders.'), h('button', { class: 'btn small', onclick: function () { editRecord('Reminders', null, render, { client_id: c.client_id }); } }, '+ Reminder')));
+    }).catch(function (e) { failed(v, e); });
   }
 
-  function clientDetail(el, id) {
-    var c = S.maps.Clients[id];
-    if (!c) { el.appendChild(h('div', { class: 'card empty' }, 'Client not found.')); return; }
-    loading(el);
-    var y = todayIso().slice(0, 4);
-    var reqs = [api('list', { table: 'Deliverables', filter: { client_id: id } }), api('list', { table: 'Projects', filter: { client_id: id } })];
-    if (canMoney()) reqs.push(api('list', { table: 'Contracts', filter: { client_id: id } }), api('list', { table: 'Invoices', filter: { client_id: id } }), api('fees_calendar', { year: y, client_id: id }));
-    Promise.all(reqs).then(function (r) {
-      clear(el);
-      var refresh = function () { clear(el); clientDetail(el, id); };
-      var open = r[0].rows.filter(function (d) { return !CLOSED[d.status]; }).sort(function (a, b) { return String(a.due_date || '9').localeCompare(String(b.due_date || '9')); });
-      var recent = r[0].rows.filter(function (d) { return d.status === 'Done'; }).sort(function (a, b) { return String(b.done_date).localeCompare(String(a.done_date)); }).slice(0, 5);
-      var head = h('div', { class: 'card', style: 'padding:16px' },
-        h('button', { class: 'btn ghost small', style: 'padding:0;margin-bottom:6px', onclick: function () { go('clients'); } }, '\u2190 All clients'),
-        h('div', { style: 'display:flex;justify-content:space-between;gap:12px;align-items:flex-start' },
-          h('div', {}, h('h2', { style: 'margin:0' }, c.name),
-            h('div', { class: 'muted' }, [c.industry, c.city, c.start_date ? 'since ' + nice(c.start_date) : ''].filter(Boolean).join(' \u00b7 '))),
-          pill(c.status)),
-        c.contact_name || c.contact_phone ? h('p', { style: 'margin:10px 0 0' }, c.contact_name || '', ' ', c.contact_phone ? h('a', { href: 'tel:' + c.contact_phone }, c.contact_phone) : '') : '',
-        c.notes ? h('p', { class: 'muted', style: 'margin:8px 0 0' }, c.notes) : '',
-        h('div', { class: 'toolbar', style: 'margin:12px 0 0' },
-          h('button', { class: 'btn primary small', onclick: function () { editRecord('Deliverables', null, refresh, { client_id: id }); } }, '+ Task'),
-          canMoney() ? h('button', { class: 'btn small', onclick: function () { editRecord('Contracts', null, refresh, { client_id: id, start_date: todayIso() }); } }, '+ Service and fee') : '',
-          rank() >= 3 ? h('button', { class: 'btn small', onclick: function () { editRecord('Clients', c, function () { loadMaps().then(refresh); }); } }, 'Edit client') : '',
-          rank() >= 3 ? h('button', { class: 'btn small', onclick: function () { editRecord('Projects', null, refresh, { client_id: id }); } }, '+ Project') : ''));
-      var parts = [head];
-      if (canMoney()) {
-        var cal = r[4], T = cal.totals;
-        parts.push(h('div', { class: 'tiles', style: 'margin:0' }, tile('Fees ' + y, lakh(T.potential)), tile('Collected', lakh(T.collected)), tile('Pending', lakh(T.pending), T.pending > 0), tile('Still to come', lakh(T.upcoming))));
-        parts.push(h('div', { class: 'card' }, h('h3', {}, h('span', {}, 'Fees by month, ' + y)), barChart(cal.months.map(function (m) { m.future = m.month > cal.current_month; return m; }), FEE_SERIES, { height: 200, label: 'Fees by month' })));
-        parts.push(card('Services and fees', r[2].rows.map(function (k) {
-          return h('li', { class: 'row tap', onclick: function () { editRecord('Contracts', k, refresh); } },
-            h('div', { class: 'main' }, h('div', { class: 't' }, k.service_type + ' \u00b7 ' + inr(k.monthly_fee_inr) + '/mo'), h('div', { class: 's' }, (k.included_units || '') + (k.renewal_date ? ' \u00b7 renews ' + nice(k.renewal_date) : ''))),
-            h('div', { class: 'end' }, pill(k.status)));
-        }), 'No services yet. Add what they pay for to track fees.'));
-      }
-      parts.push(card('Open tasks', open.map(function (d) { return deliverableRow(d, refresh); }), 'Nothing open.', h('button', { class: 'btn ghost small', onclick: function () { editRecord('Deliverables', null, refresh, { client_id: id }); } }, '+ Task')));
-      if (r[1].rows.length) parts.push(card('Projects', r[1].rows.map(function (p) {
-        return h('li', { class: 'row tap', onclick: function () { editRecord('Projects', p, function () { loadMaps().then(refresh); }); } },
-          h('div', { class: 'main' }, h('div', { class: 't' }, p.name), h('div', { class: 's' }, p.location || '')), h('div', { class: 'end' }, pill(p.status)));
-      }), ''));
-      if (canMoney()) parts.push(card('Invoices', r[3].rows.slice().reverse().slice(0, 8).map(function (i) {
-        return h('li', { class: 'row tap', onclick: function () { editRecord('Invoices', i, refresh); } },
-          h('div', { class: 'main' }, h('div', { class: 't' }, monthName(i.period, true) + ' ' + i.period.slice(0, 4)), h('div', { class: 's' }, i.status === 'Paid' && i.paid_date ? 'paid ' + nice(i.paid_date) : i.due_date ? 'due ' + nice(i.due_date) : '')),
-          h('div', { class: 'end num' }, h('div', {}, inr(i.amount_inr)), pill(i.status)));
-      }), 'No invoices yet. Mark fees billed or collected on the Fees screen.'));
-      parts.push(card('Recently done', recent.map(function (d) { return deliverableRow(d, refresh); }), 'Nothing done yet.'));
-      el.appendChild(h('div', { class: 'grid two-wide' }, h('div', { class: 'grid' }, parts.slice(0, Math.ceil(parts.length / 2) + 1)), h('div', { class: 'grid' }, parts.slice(Math.ceil(parts.length / 2) + 1))));
-    }).catch(function (e) { failed(el, e); });
+  // Billing periods with status, payment and invoice actions.
+  function billingTable(rows, client, after) {
+    if (!rows.length) return h('div', { class: 'empty' }, 'Billing periods appear here automatically from each service.');
+    return h('ul', { class: 'list' }, rows.map(function (b) {
+      return h('li', { class: 'row bill-row' },
+        h('div', { class: 'main' },
+          h('div', { class: 't' }, (b.client_name && !client ? b.client_name + ' \u00b7 ' : '') + b.service + (b.campaign ? ' \u00b7 ' + b.campaign : '')),
+          h('div', { class: 's' }, nice(b.period_start) + ' to ' + nice(b.period_end) + ' \u00b7 due ' + nice(b.due_date) + (b.invoice_no ? ' \u00b7 ' + b.invoice_no : ''))),
+        h('div', { class: 'bill-amt num' }, h('div', { class: 'strong' }, inr(b.amount_inr)), b.received_inr && b.balance_inr ? h('div', { class: 'tiny muted' }, inr(b.received_inr) + ' received') : '', b.balance_inr && b.received_inr ? h('div', { class: 'tiny bad' }, inr(b.balance_inr) + ' due') : ''),
+        pill(b.status),
+        h('div', { class: 'bill-actions' },
+          b.balance_inr ? h('button', { class: 'btn small primary', onclick: function () { paymentForm(b, after); } }, 'Record payment') : '',
+          h('button', { class: 'btn small', title: 'Invoice PDF', onclick: function (e) { makeInvoice(b, e.currentTarget); } }, h('span', { html: ICON.doc }), 'Invoice'),
+          b.balance_inr && b.phone ? h('a', { class: 'btn small', target: '_blank', rel: 'noopener', title: 'Send a WhatsApp reminder',
+            href: waLink(b.phone, 'Hello, a gentle reminder from Lighthouseworx Digital: ' + inr(b.balance_inr) + ' is due for ' + b.service + (b.campaign ? ' (' + b.campaign + ')' : '') + ', ' + nice(b.period_start) + ' to ' + nice(b.period_end) + (b.invoice_no ? ', invoice ' + b.invoice_no : '') + '. Thank you!') },
+            h('span', { html: ICON.chat }), 'Remind') : ''));
+    }));
+  }
+
+  function paymentForm(b, after) {
+    var amt = h('input', { type: 'number', inputmode: 'numeric', value: b.balance_inr });
+    var date = h('input', { type: 'date', value: todayIso() });
+    var method = h('select', {}, S.meta.lists.payment_method.map(function (m) { return h('option', { value: m }, m); }));
+    var note = h('input', { type: 'text', placeholder: 'UTR or cheque number (optional)' });
+    var save = h('button', { class: 'btn primary', onclick: function () {
+      if (!(Number(amt.value) > 0)) { toast('Enter the amount received'); return; }
+      save.disabled = true;
+      api('record_payment', { billing_id: b.billing_id, amount_inr: amt.value, date: date.value, method: method.value, note: note.value })
+        .then(function (res) { closeSheet(); saved(res, Number(amt.value) < b.balance_inr ? 'Part payment saved' : 'Payment saved'); (after || render)(); })
+        .catch(function (e) { save.disabled = false; toast(e.message); });
+    } }, 'Save payment');
+    openSheet('Payment from ' + (b.client_name || ''), [
+      h('p', { class: 'muted' }, b.service + (b.campaign ? ' \u00b7 ' + b.campaign : '') + ', ' + nice(b.period_start) + ' to ' + nice(b.period_end) + '. ' + inr(b.balance_inr) + ' due of ' + inr(b.amount_inr) + '.'),
+      h('div', { class: 'two-col' }, fieldWrap('Amount received (\u20b9)', amt, 'Less than the balance is fine: it is saved as a part payment.'), fieldWrap('Date received', date)),
+      h('div', { class: 'two-col' }, fieldWrap('Method', method), fieldWrap('Reference', note)),
+      isSales() ? h('p', { class: 'muted small' }, 'An Admin approves the payment before it counts.') : '',
+      h('div', { class: 'form-actions' }, h('button', { class: 'btn', onclick: closeSheet }, 'Cancel'), save)]);
+  }
+
+  function makeInvoice(b, btn) {
+    var label = btn.lastChild.textContent; btn.disabled = true; btn.lastChild.textContent = 'Making\u2026';
+    api('invoice', { billing_id: b.billing_id }).then(function (inv) {
+      btn.disabled = false; btn.lastChild.textContent = label;
+      var bytes = atob(inv.pdf_base64), arr = new Uint8Array(bytes.length);
+      for (var i = 0; i < bytes.length; i++) arr[i] = bytes.charCodeAt(i);
+      var blob = new Blob([arr], { type: 'application/pdf' }), url = URL.createObjectURL(blob);
+      var file = typeof File !== 'undefined' ? new File([blob], inv.file_name, { type: 'application/pdf' }) : null;
+      openSheet('Invoice ' + inv.invoice_no, [
+        h('p', {}, inv.client_name + ' \u00b7 ' + inr(inv.total_inr)),
+        h('p', { class: 'muted small' }, 'Saved in Drive under Lighthouseworx Dashboard > Invoices.'),
+        h('div', { class: 'form-actions' },
+          inv.file_url ? h('a', { class: 'btn', href: inv.file_url, target: '_blank', rel: 'noopener' }, 'Open in Drive') : '',
+          file && navigator.canShare && navigator.canShare({ files: [file] }) ? h('button', { class: 'btn', onclick: function () { navigator.share({ files: [file], title: inv.file_name }).catch(function () { }); } }, 'Share') : '',
+          h('a', { class: 'btn primary', href: url, download: inv.file_name }, 'Download PDF'))]);
+      render();
+    }).catch(function (e) { btn.disabled = false; btn.lastChild.textContent = label; toast(e.message); });
+  }
+
+  /* ---------- the client form: client, then one block per service ---------- */
+  function fieldWrap(labelText, el, hint) { return h('label', { class: 'field' }, h('span', {}, labelText), el, hint ? h('small', {}, hint) : ''); }
+
+  function serviceBlock(n, onRemove) {
+    var I = {}, name = 'svc' + n + '_' + Date.now();
+    var radios = h('div', { class: 'radio-grid', role: 'radiogroup', 'aria-label': 'Service' }, S.meta.lists.service.map(function (s, i) {
+      var r = h('input', { type: 'radio', name: name, value: s });
+      if (i === 0 && n === 1) r.checked = false;
+      return h('label', { class: 'radio' }, r, h('span', {}, s));
+    }));
+    I.radios = radios;
+    I.campaign = h('input', { type: 'text', placeholder: 'e.g. Crown (optional)' });
+    I.contract_type = h('select', {}, S.meta.lists.contract_type.map(function (x) { return h('option', { value: x }, x); }));
+    I.amount_inr = h('input', { type: 'number', inputmode: 'numeric', placeholder: '20000' });
+    I.included_units = h('input', { type: 'number', inputmode: 'numeric', placeholder: '12' });
+    I.unit = h('select', {}, S.meta.lists.unit.map(function (x) { return h('option', { value: x }, x + 's'); }));
+    I.start_date = h('input', { type: 'date', value: todayIso() });
+    I.end_date = h('input', { type: 'date' });
+    var amtLabel = h('span', {}, 'Fee per month (\u20b9)');
+    I.contract_type.addEventListener('change', function () { amtLabel.textContent = 'Fee per ' + ({ Monthly: 'month', Quarterly: 'quarter', 'Six-monthly': 'six months', Yearly: 'year' })[I.contract_type.value] + ' (\u20b9)'; });
+    var el = h('div', { class: 'svc-block' },
+      h('div', { class: 'svc-head' }, h('strong', {}, 'Service ' + n), onRemove ? h('button', { class: 'btn ghost small danger', onclick: function () { el.remove(); onRemove(); } }, 'Remove') : ''),
+      h('div', { class: 'field' }, h('span', {}, 'Service (pick one)'), radios),
+      h('div', { class: 'two-col' }, fieldWrap('Campaign or property', I.campaign), fieldWrap('Contract', I.contract_type, 'Paid upfront each period')),
+      h('div', { class: 'two-col' }, h('label', { class: 'field' }, amtLabel, I.amount_inr), h('div', { class: 'two-col tight' }, fieldWrap('Units each period', I.included_units, 'Creates tasks'), fieldWrap('Unit', I.unit))),
+      h('div', { class: 'two-col' }, fieldWrap('Start (first due date)', I.start_date), fieldWrap('Contract ends', I.end_date, 'Optional')));
+    return { el: el, read: function () {
+      var picked = radios.querySelector('input:checked');
+      return { service: picked ? picked.value : '', campaign: I.campaign.value.trim(), contract_type: I.contract_type.value, amount_inr: I.amount_inr.value,
+        included_units: I.included_units.value, unit: I.included_units.value ? I.unit.value : '', start_date: I.start_date.value, end_date: I.end_date.value };
+    } };
+  }
+
+  function clientForm() {
+    var I = {};
+    I.name = h('input', { type: 'text', placeholder: 'e.g. Ruheen Developers' });
+    I.phone = h('input', { type: 'tel', inputmode: 'tel', placeholder: '98xxxxxxxx' });
+    I.contact_name = h('input', { type: 'text' });
+    I.city = h('input', { type: 'text', placeholder: 'Jaipur' });
+    I.industry = h('input', { type: 'text', placeholder: 'Real estate' });
+    var pick = ('contacts' in navigator && 'ContactsManager' in window) ? h('button', { class: 'btn small', type: 'button', onclick: function () {
+      navigator.contacts.select(['name', 'tel'], { multiple: false }).then(function (r) {
+        if (!r || !r[0]) return;
+        if (r[0].tel && r[0].tel[0]) I.phone.value = r[0].tel[0].replace(/\s+/g, '');
+        if (r[0].name && r[0].name[0]) { if (!I.contact_name.value) I.contact_name.value = r[0].name[0]; if (!I.name.value) I.name.value = r[0].name[0]; }
+      }).catch(function () { });
+    } }, 'Pick from contacts') : '';
+    if (isAdmin()) I.salesperson = h('select', {}, h('option', { value: '' }, 'Choose'), Object.keys(S.maps.Team).filter(function (k) { return S.maps.Team[k].role !== 'Service Team'; }).map(function (k) { return h('option', { value: k }, S.maps.Team[k].name); }));
+    var blocks = [], wrap = h('div', {});
+    var addBlock = function () { var b = serviceBlock(blocks.length + 1, blocks.length ? function () { blocks.splice(blocks.indexOf(b), 1); } : null); blocks.push(b); wrap.appendChild(b.el); };
+    addBlock();
+    var save = h('button', { class: 'btn primary', onclick: function () {
+      if (!I.name.value.trim()) { toast('Add the client name'); I.name.focus(); return; }
+      var svcs = blocks.map(function (b) { return b.read(); }).filter(function (s) { return s.service || s.amount_inr; });
+      for (var i = 0; i < svcs.length; i++) if (!svcs[i].service || !(Number(svcs[i].amount_inr) > 0)) { toast('Each service needs a service picked and a fee'); return; }
+      var rec = { name: I.name.value.trim(), phone: I.phone.value.trim(), contact_name: I.contact_name.value.trim(), city: I.city.value.trim(), industry: I.industry.value.trim() };
+      if (I.salesperson && I.salesperson.value) rec.salesperson = I.salesperson.value;
+      save.disabled = true; save.textContent = 'Saving\u2026';
+      api('create', { table: 'Clients', record: rec }).then(function (c) {
+        return svcs.reduce(function (p, s) { s.client_id = c.client_id; return p.then(function () { return api('create', { table: 'Services', record: s }); }); }, Promise.resolve()).then(function () { return c; });
+      }).then(function (c) {
+        closeSheet(); toast(c.pending_approval ? 'Sent to an Admin for approval' : 'Added ' + c.name);
+        loadMaps().then(function () { go('clients/' + c.client_id); });
+      }).catch(function (e) { save.disabled = false; save.textContent = 'Save client'; toast(e.message); });
+    } }, 'Save client');
+    openSheet('New client', [
+      h('div', { class: 'form-step' }, 'Client'),
+      fieldWrap('Client or brand name', I.name),
+      h('div', { class: 'two-col' }, h('div', { class: 'field' }, h('span', {}, 'Phone'), h('div', { class: 'with-btn' }, I.phone, pick)), fieldWrap('Contact person', I.contact_name)),
+      h('div', { class: 'two-col' }, fieldWrap('City', I.city), fieldWrap('Industry', I.industry)),
+      I.salesperson ? fieldWrap('Salesperson who holds this client', I.salesperson) : '',
+      h('div', { class: 'form-step' }, 'Services and billing'),
+      wrap,
+      h('button', { class: 'btn add-svc', type: 'button', onclick: addBlock }, '+ Add another service'),
+      isSales() ? h('p', { class: 'muted small' }, 'The client and its services go to an Admin for approval.') : '',
+      h('div', { class: 'form-actions' }, h('button', { class: 'btn', onclick: closeSheet }, 'Cancel'), save)]);
+  }
+
+  function serviceForm(c) {
+    var b = serviceBlock(1, null);
+    var save = h('button', { class: 'btn primary', onclick: function () {
+      var s = b.read(); s.client_id = c.client_id;
+      if (!s.service || !(Number(s.amount_inr) > 0)) { toast('Pick the service and give its fee'); return; }
+      save.disabled = true;
+      api('create', { table: 'Services', record: s }).then(function (res) { closeSheet(); saved(res, 'Service added'); render(); }).catch(function (e) { save.disabled = false; toast(e.message); });
+    } }, 'Save service');
+    openSheet('New service for ' + c.name, [b.el, h('div', { class: 'form-actions' }, h('button', { class: 'btn', onclick: closeSheet }, 'Cancel'), save)]);
+  }
+
+  /* ---------- Fees ---------- */
+  function viewFees(v) {
+    var m = sessionStorage.getItem('lwx_fm') || todayIso().slice(0, 7);
+    var pickM = function (x) { sessionStorage.setItem('lwx_fm', x); render(); };
+    setTop('Fees', [monthPicker(m, pickM)]);
+    loading(v);
+    var f = { q: '', status: '' };
+    Promise.all([api('fees', { month: m }, { cache: true }), loadMaps()]).then(function (r) {
+      var d = r[0], T = d.totals; clear(v);
+      v.appendChild(h('div', { class: 'tiles five' },
+        tile('Collected', inr(T.collected), { tone: 'good', sub: 'payments in ' + monthName(m) }),
+        tile('Pending', inr(T.pending), { sub: 'due this month, in grace' }),
+        tile('Overdue', inr(T.overdue), { tone: T.overdue ? 'alert' : '', sub: 'over ' + d.grace_days + ' days late' }),
+        tile('Past overdue', inr(T.past_overdue), { tone: T.past_overdue ? 'alert' : '', sub: 'carried from earlier months' }),
+        tile('Collected in ' + m.slice(0, 4), inr(T.collected_year), { tone: 'brand' })));
+      var bar = h('div', { class: 'toolbar' });
+      var q = h('input', { type: 'search', placeholder: 'Search client or service', 'aria-label': 'Search' });
+      var st = h('select', { 'aria-label': 'Status' }, h('option', { value: '' }, 'Any status'), ['Past overdue', 'Overdue', 'Partly paid', 'Pending', 'Upcoming', 'Received'].map(function (x) { return h('option', { value: x }, x); }));
+      bar.appendChild(q); bar.appendChild(st);
+      v.appendChild(bar);
+      var holder = h('div', {}); v.appendChild(holder);
+      var draw = function () {
+        clear(holder);
+        var rows = d.rows.filter(function (b) {
+          if (f.status && b.status !== f.status) return false;
+          return !f.q || (b.client_name + ' ' + b.service + ' ' + b.campaign).toLowerCase().indexOf(f.q) >= 0;
+        });
+        var cur = rows.filter(function (b) { return b.group === 'This month'; }), old = rows.filter(function (b) { return b.group !== 'This month'; });
+        holder.appendChild(card('Due in ' + monthName(m, true), billingTable(cur, null, render), h('span', { class: 'muted num' }, inr(T.billed) + ' billed')));
+        if (old.length) holder.appendChild(card('Carried forward, unpaid from earlier months', billingTable(old, null, render), h('span', { class: 'bad num' }, inr(T.past_overdue))));
+      };
+      q.addEventListener('input', function () { f.q = q.value.toLowerCase(); draw(); });
+      st.addEventListener('change', function () { f.status = st.value; draw(); });
+      draw();
+      if (d.payments.length) v.appendChild(card('Payments received in ' + monthName(m, true), list(d.payments.map(function (p) {
+        return h('li', { class: 'row tap', onclick: function () { go('clients/' + p.client_id); } }, h('div', { class: 'main' }, h('div', { class: 't' }, p.client_name), h('div', { class: 's' }, nice(p.date) + ' \u00b7 ' + p.method + (p.note ? ' \u00b7 ' + p.note : ''))), h('div', { class: 'num strong' }, inr(p.amount_inr)));
+      }))));
+    }).catch(function (e) { failed(v, e); });
   }
 
   /* ---------- Tasks ---------- */
+  function taskRow(t) {
+    var canDeliver = t.status === 'Open';
+    var plus = canDeliver ? h('button', { class: 'btn small deliver', 'aria-label': 'One more delivered', onclick: function (e) {
+      e.stopPropagation(); plus.disabled = true;
+      api('deliver', { task_id: t.task_id, add: 1 }).then(function (res) { saved(res, res.status === 'Done' ? 'All delivered \u2713' : (res.delivered_qty + ' of ' + res.package_qty + ' delivered')); render(); })
+        .catch(function (err) { plus.disabled = false; toast(err.message); });
+    } }, '+1') : '';
+    return h('li', { class: 'row tap task-row', onclick: function () { taskSheet(t); } },
+      h('div', { class: 'main' },
+        h('div', { class: 't' }, t.title),
+        h('div', { class: 's' }, [t.client_name, t.type, t.assigned_name].filter(Boolean).join(' \u00b7 ')),
+        h('div', { class: 'task-progress' }, progress(t.delivered_qty, t.package_qty), h('span', { class: 'tiny num' }, t.delivered_qty + '/' + t.package_qty + (t.pending_qty ? ' \u00b7 ' + t.pending_qty + ' pending' : '')))),
+      h('div', { class: 'end' }, t.status === 'Done' ? pill('Done') : t.overdue ? pill('Late ' + nice(t.end_date), 'late') : t.end_date ? pill('By ' + nice(t.end_date), t.end_date <= addDays(todayIso(), 3) ? 'soon' : '') : ''),
+      plus);
+  }
+
+  function taskSheet(t) {
+    var n = h('input', { type: 'number', inputmode: 'numeric', min: 0, max: t.package_qty, value: t.delivered_qty });
+    var link = h('input', { type: 'url', value: t.link || '', placeholder: 'Drive or post link' });
+    var save = h('button', { class: 'btn primary', onclick: function () {
+      save.disabled = true;
+      var ch = { delivered_qty: n.value }; if ((link.value || '') !== (t.link || '')) ch.link = link.value;
+      api('update', { table: 'Tasks', id: t.task_id, changes: ch }).then(function (res) { closeSheet(); saved(res); render(); }).catch(function (e) { save.disabled = false; toast(e.message); });
+    } }, 'Save');
+    openSheet(t.title, [
+      h('p', { class: 'muted' }, [t.client_name, t.type, t.start_date ? nice(t.start_date) + ' to ' + nice(t.end_date) : '', t.assigned_name ? 'with ' + t.assigned_name : ''].filter(Boolean).join(' \u00b7 ')),
+      h('div', { class: 'big-progress' }, progress(t.delivered_qty, t.package_qty), h('div', { class: 'num' }, t.delivered_qty + ' of ' + t.package_qty + ' delivered, ' + t.pending_qty + ' pending')),
+      h('div', { class: 'two-col' }, fieldWrap('Delivered so far', n, 'Package: ' + t.package_qty), fieldWrap('Link', link)),
+      h('div', { class: 'form-actions' },
+        seesMoney() ? h('button', { class: 'btn', style: 'margin-right:auto', onclick: function () { closeSheet(); editRecord('Tasks', t, render); } }, 'Edit all fields') : '',
+        h('button', { class: 'btn', onclick: closeSheet }, 'Cancel'), save)]);
+  }
+
   function viewTasks(v) {
-    setTop('Tasks', [h('button', { class: 'btn primary', onclick: function () { editRecord('Deliverables', null, function () { render(); }); } }, h('span', { html: ICON.plus }), 'Add task')]);
+    setTop('Tasks', seesMoney() ? [addBtn('Task', function () { editRecord('Tasks', null, render); })] : []);
     loading(v);
-    var mineDefault = rank() === 2 ? S.me.member_id : '';
-    var f = JSON.parse(sessionStorage.getItem('lwx_tf') || 'null') || { q: '', state: 'open', due: '', client: '', service: '', person: mineDefault };
-    Promise.all([api('list', { table: 'Deliverables' }, { cache: true }), loadMaps()]).then(function (r) {
-      var all = r[0].rows, t = todayIso(), wk = addDays(t, 7), mo = t.slice(0, 7);
-      var draw = function (keepFocus) {
-        sessionStorage.setItem('lwx_tf', JSON.stringify(f));
-        var rows = all.filter(function (d) {
-          if (d.status === 'Archived' && f.state !== 'all') return false;
-          if (f.state === 'open' && d.status === 'Done') return false;
-          if (f.state === 'done' && d.status !== 'Done') return false;
-          if (f.client && d.client_id !== f.client) return false;
-          if (f.service && d.service_type !== f.service) return false;
-          if (f.person && d.assigned_to !== f.person) return false;
-          if (f.due === 'overdue' && !(d.due_date && d.due_date < t && d.status !== 'Done')) return false;
-          if (f.due === 'week' && !(d.due_date && d.due_date >= t && d.due_date <= wk)) return false;
-          if (f.due === 'month' && !(d.due_date && d.due_date.slice(0, 7) === mo)) return false;
-          if (f.due === 'none' && d.due_date) return false;
-          if (f.q && (d.title + ' ' + cname(d.client_id) + ' ' + d.service_type).toLowerCase().indexOf(f.q.toLowerCase()) < 0) return false;
-          return true;
+    var f = JSON.parse(sessionStorage.getItem('lwx_tf') || 'null') || { show: 'open', type: '', who: '', q: '' };
+    Promise.all([api('tasks', { include_done: f.show === 'all' }, { cache: true }), loadMaps()]).then(function (r) {
+      var d = r[0]; clear(v);
+      var t = todayIso(), week = addDays(t, 7);
+      var bar = h('div', { class: 'toolbar' });
+      var seg = h('div', { class: 'seg' }, [['open', 'Open'], ['late', 'Overdue'], ['week', 'This week'], ['all', 'All']].map(function (o) {
+        return h('button', { 'aria-pressed': f.show === o[0] ? 'true' : 'false', onclick: function () { var reload = (o[0] === 'all') !== (f.show === 'all'); f.show = o[0]; sessionStorage.setItem('lwx_tf', JSON.stringify(f)); if (reload) render(); else draw(); seg.querySelectorAll('button').forEach(function (b, i) { b.setAttribute('aria-pressed', i === ['open', 'late', 'week', 'all'].indexOf(f.show) ? 'true' : 'false'); }); } }, o[1]);
+      }));
+      bar.appendChild(seg);
+      var q = h('input', { type: 'search', placeholder: 'Search', value: f.q, 'aria-label': 'Search tasks' });
+      var ty = h('select', { 'aria-label': 'Type' }, h('option', { value: '' }, 'Any type'), S.meta.lists.service.map(function (x) { return h('option', { value: x }, x); }));
+      var who = h('select', { 'aria-label': 'Team member' }, h('option', { value: '' }, 'Anyone'), h('option', { value: 'me' }, 'Mine'), d.team.map(function (m) { return h('option', { value: m.member_id }, m.name); }));
+      ty.value = f.type; who.value = f.who;
+      [q, ty, who].forEach(function (el) { bar.appendChild(el); el.addEventListener(el === q ? 'input' : 'change', function () { f.q = q.value.toLowerCase(); f.type = ty.value; f.who = who.value; sessionStorage.setItem('lwx_tf', JSON.stringify(f)); draw(); }); });
+      v.appendChild(bar);
+      var holder = h('div', {}); v.appendChild(holder);
+      var draw = function () {
+        var rows = d.rows.filter(function (x) {
+          if (f.show === 'late' && !x.overdue) return false;
+          if (f.show === 'week' && !(x.status === 'Open' && x.end_date && x.end_date <= week)) return false;
+          if (f.type && x.type !== f.type) return false;
+          if (f.who === 'me' ? x.assigned_to !== S.me.member_id : f.who && x.assigned_to !== f.who) return false;
+          return !f.q || (x.title + ' ' + x.client_name + ' ' + x.type).toLowerCase().indexOf(f.q) >= 0;
         });
-        if (keepFocus) { list(rows); return; }
-        clear(v);
-        var openAll = all.filter(function (d) { return !CLOSED[d.status] && (!mineDefault || d.assigned_to === mineDefault); });
-        v.appendChild(h('div', { class: 'tiles' },
-          tileBtn('Overdue', openAll.filter(function (d) { return d.due_date && d.due_date < t; }).length, { state: 'open', due: 'overdue' }, true),
-          tileBtn('Due this week', openAll.filter(function (d) { return d.due_date && d.due_date >= t && d.due_date <= wk; }).length, { state: 'open', due: 'week' }),
-          tileBtn('Open', openAll.length, { state: 'open', due: '' }),
-          tileBtn('Done this month', all.filter(function (d) { return d.status === 'Done' && String(d.done_date).slice(0, 7) === mo; }).length, { state: 'done', due: '' })));
-        var seg = h('div', { class: 'seg', role: 'group', 'aria-label': 'Show' }, [['open', 'Open'], ['done', 'Done'], ['all', 'All']].map(function (o) {
-          return h('button', { 'aria-pressed': f.state === o[0] ? 'true' : 'false', onclick: function () { f.state = o[0]; draw(); } }, o[1]);
-        }));
-        v.appendChild(filterBar(f, [
-          ['due', 'Any due date', [['overdue', 'Overdue'], ['week', 'Next 7 days'], ['month', 'This month'], ['none', 'No due date']]],
-          ['client', 'All clients', clientOptions()],
-          ['service', 'All services', serviceOptions()],
-          ['person', 'Everyone', Object.keys(S.maps.Team).map(function (k) { return [k, S.maps.Team[k].name]; })]
-        ], draw, { search: 'Search tasks', extra: seg, defaults: { state: 'open', person: mineDefault } }));
-        v.appendChild(h('div', { id: 'task-list' }));
-        list(rows);
-      };
-      var tileBtn = function (k, n, set, alert) {
-        var el = tile(k, n, alert && n > 0); el.classList.add('tap'); el.setAttribute('role', 'button'); el.tabIndex = 0;
-        el.addEventListener('click', function () { for (var x in set) f[x] = set[x]; draw(); });
-        return el;
-      };
-      var list = function (rows) {
-        var box = clear($('task-list'));
-        if (f.state === 'done') rows.sort(function (a, b) { return String(b.done_date).localeCompare(String(a.done_date)); });
-        else rows.sort(function (a, b) { return String(a.due_date || '9999').localeCompare(String(b.due_date || '9999')); });
-        var groups = {}, order = f.state === 'done' ? ['Done'] : ['Overdue', 'Next 7 days', 'Later', 'No due date', 'Done'];
-        rows.forEach(function (d) {
-          var g = d.status === 'Done' ? 'Done' : !d.due_date ? 'No due date' : d.due_date < t ? 'Overdue' : d.due_date <= wk ? 'Next 7 days' : 'Later';
-          (groups[g] = groups[g] || []).push(d);
-        });
-        var cards = order.filter(function (g) { return groups[g]; }).map(function (g) {
-          return card(g + ' (' + groups[g].length + ')', groups[g].slice(0, 300).map(function (d) { return deliverableRow(d, function () { render(); }); }), '');
-        });
-        box.appendChild(cards.length ? h('div', { class: 'grid' }, cards) : h('div', { class: 'card empty-state' }, all.length ? 'No tasks match these filters.' : 'No tasks yet. Add the first one with "Add task".'));
+        clear(holder);
+        var pend = rows.reduce(function (s, x) { return s + x.pending_qty; }, 0);
+        holder.appendChild(h('div', { class: 'summary-line' }, h('strong', {}, rows.length + ' task' + (rows.length === 1 ? '' : 's')), ' \u00b7 ' + pend + ' units pending', rows.filter(function (x) { return x.overdue; }).length ? h('span', { class: 'bad' }, ' \u00b7 ' + rows.filter(function (x) { return x.overdue; }).length + ' overdue') : ''));
+        var groups = {}, order = [];
+        rows.forEach(function (x) { var k = x.client_name || 'No client'; if (!groups[k]) { groups[k] = []; order.push(k); } groups[k].push(x); });
+        if (!rows.length) holder.appendChild(card('', h('div', { class: 'empty pad' }, 'No tasks here.')));
+        order.forEach(function (k) { holder.appendChild(card(k, list(groups[k].map(taskRow)), h('span', { class: 'muted' }, groups[k].reduce(function (s, x) { return s + x.pending_qty; }, 0) + ' pending'))); });
       };
       draw();
     }).catch(function (e) { failed(v, e); });
   }
 
-  /* ---------- Fees calendar ---------- */
-  var FEE_SERIES = [
-    { key: 'collected', label: 'Collected', color: 'var(--good)' },
-    { key: 'pending', label: 'Pending', color: 'var(--accent)' },
-    { key: 'potential', label: 'Fee potential', color: 'var(--muted)', outline: true }
-  ];
-
-  function viewFees(v) {
-    if (!canMoney()) { go('clients'); return; }
-    var year = sessionStorage.getItem('lwx_fy') || todayIso().slice(0, 4);
-    var f = JSON.parse(sessionStorage.getItem('lwx_ff') || 'null') || { client: '', service: '' };
-    var month = sessionStorage.getItem('lwx_fm') || '';
-    setTop('Fees', [yearPicker(year, 'lwx_fy')]);
+  /* ---------- Costs (Admin) ---------- */
+  function viewCosts(v) {
+    var m = sessionStorage.getItem('lwx_cm') || todayIso().slice(0, 7);
+    setTop('Costs', [monthPicker(m, function (x) { sessionStorage.setItem('lwx_cm', x); render(); }), addBtn('Cost', costForm)]);
     loading(v);
-    Promise.all([api('fees_calendar', { year: year, month: month, client_id: f.client, service_type: f.service }, { cache: true }), loadMaps()]).then(function (r) {
-      var cal = r[0], T = cal.totals, sel = cal.detail.month; clear(v);
-      var refresh = function () { render(); };
-      v.appendChild(filterBar(f, [['client', 'All clients', clientOptions()], ['service', 'All services', serviceOptions()]], function () { sessionStorage.setItem('lwx_ff', JSON.stringify(f)); render(); }));
-      var dueSoFar = T.collected + T.pending;
-      v.appendChild(h('div', { class: 'tiles five' },
-        tile('Fee potential ' + cal.year, lakh(T.potential), false, 'all 12 months'),
-        tile('Collected', lakh(T.collected), false, dueSoFar ? Math.round(T.collected / dueSoFar * 100) + '% of fees due so far' : ''),
-        tile('Pending', lakh(T.pending), T.pending > 0, 'due, not yet collected'),
-        tile('Still to come', lakh(T.upcoming), false, 'future months')));
-      var months = cal.months.map(function (m) { m.future = m.month > cal.current_month; return m; });
-      v.appendChild(h('div', { class: 'card' }, h('h3', {}, h('span', {}, 'Collected vs pending vs fee potential'), h('span', { class: 'muted', style: 'text-transform:none;letter-spacing:0' }, 'tap a month')),
-        barChart(months, FEE_SERIES, { selected: sel, label: 'Fees by month', onClick: function (m) { sessionStorage.setItem('lwx_fm', m.month); render(); },
-          note: 'Fee potential comes from each client\'s active services. Pending counts months up to now; future months show potential only.' })));
-      // calendar of months
-      var rmap = {}; cal.renewals.forEach(function (x) { var m = x.renewal_date.slice(0, 7); (rmap[m] = rmap[m] || []).push(x); });
-      v.appendChild(h('div', { class: 'cal-grid' }, months.map(function (m) {
-        var pct = m.potential ? Math.min(m.collected / m.potential * 100, 100) : 0;
-        return h('button', { class: 'cal-month' + (m.month === sel ? ' on' : '') + (m.month === cal.current_month ? ' now' : ''), onclick: function () { sessionStorage.setItem('lwx_fm', m.month); render(); } },
-          h('div', { class: 'cm-name' }, monthName(m.month, true), m.month === cal.current_month ? h('span', { class: 'tag' }, 'now') : ''),
-          h('div', { class: 'cm-amt num' }, lakh(m.collected), h('span', { class: 'muted' }, ' / ' + lakh(m.potential))),
-          h('div', { class: 'cm-track' }, h('div', { class: 'cm-fill', style: 'width:' + pct + '%' })),
-          h('div', { class: 'cm-foot' }, m.pending ? h('span', { class: 'bad' }, lakh(m.pending) + ' pending') : m.future ? h('span', { class: 'muted' }, 'upcoming') : m.potential ? h('span', { class: 'good' }, 'all collected') : h('span', { class: 'muted' }, '\u2013'),
-            rmap[m.month] ? h('span', { class: 'muted' }, rmap[m.month].length + ' renewal' + (rmap[m.month].length > 1 ? 's' : '')) : ''));
-      })));
-      // the selected month
-      var D = cal.detail;
-      var lines = D.lines.map(function (l) {
-        var left = Math.max(l.expected - l.collected, 0);
-        return h('li', { class: 'row' },
-          h('div', { class: 'main' },
-            h('div', { class: 't tap-text', onclick: function () { go('clients/' + l.client_id); } }, l.client_name),
-            h('div', { class: 's' }, (l.services.join(', ') || 'no active service') + ' \u00b7 ' + inr(l.collected) + ' of ' + inr(l.expected))),
-          h('div', { class: 'end row-actions' }, pill(l.status, l.status === 'Not billed' && sel <= cal.current_month ? 'late' : ''),
-            left > 0 && l.status !== 'Billed' && !f.service ? h('button', { class: 'btn small', onclick: function () { pay(l, 'Sent'); } }, 'Mark billed') : '',
-            left > 0 && !f.service ? h('button', { class: 'btn primary small', onclick: function () { pay(l, 'Paid'); } }, 'Mark collected') : ''));
+    Promise.all([api('costs', { month: m }, { cache: true }), loadMaps()]).then(function (r) {
+      var d = r[0], T = d.totals; clear(v);
+      v.appendChild(h('div', { class: 'tiles' },
+        tile('Costs in ' + monthName(m), inr(T.month_costs)),
+        tile('Costs this year', inr(T.year_costs), { sub: 'to ' + monthName(d.through) }),
+        tile('Profit in ' + monthName(m), inr(T.month_profit), { tone: T.month_profit < 0 ? 'alert' : 'good', sub: inr(T.month_collected) + ' collected' }),
+        tile('Profit this year', inr(T.year_profit), { tone: T.year_profit < 0 ? 'alert' : 'brand', sub: inr(T.year_collected) + ' collected' })));
+      var maxCat = Math.max.apply(null, d.by_category.map(function (x) { return x.amount; }).concat([1]));
+      var cats = h('ul', { class: 'hbars' }, d.by_category.map(function (x) {
+        return h('li', {}, h('div', { class: 'hb-top' }, h('span', { class: 'hb-name' }, x.category), h('span', { class: 'num' }, inr(x.amount))), h('div', { class: 'hb-track' }, h('div', { class: 'hb-fill', style: 'width:' + (x.amount / maxCat * 100) + '%;background:var(--chart)' })));
+      }));
+      var rows = d.rows.map(function (c) {
+        var cyc = c.billing_cycle === 'Yearly' ? 'Yearly \u00b7 ' + inr(c.monthly_share) + '/mo' : c.billing_cycle + (c.repeat === 'Yes' && c.billing_cycle !== 'One-time' ? ', repeats' : '');
+        return h('li', { class: 'row tap', onclick: function () { editRecord('Costs', c, render); } },
+          h('div', { class: 'main' }, h('div', { class: 't' }, c.particular), h('div', { class: 's' }, [c.category, cyc, 'billed ' + nice(c.bill_date), c.client_name, c.paid_to, c.end_date ? 'ends ' + nice(c.end_date) : ''].filter(Boolean).join(' \u00b7 '))),
+          h('div', { class: 'end' }, h('div', { class: 'num strong' }, c.this_month ? inr(c.this_month) : '\u2013'), h('div', { class: 'tiny muted' }, 'this month')));
       });
-      var pay = function (l, status) {
-        var left = Math.max(l.expected - l.collected, 0);
-        var amt = h('input', { type: 'number', inputmode: 'numeric', value: String(left) });
-        var date = h('input', { type: 'date', value: todayIso() });
-        openSheet((status === 'Paid' ? 'Collected from ' : 'Billed to ') + l.client_name, [
-          h('p', { class: 'muted' }, monthName(D.month, true) + ' ' + D.month.slice(0, 4) + ' fee. ' + (status === 'Paid' ? 'Records the payment as received.' : 'Records an invoice as sent, due in 7 days.')),
-          h('label', { class: 'field' }, h('span', {}, 'Amount (\u20b9)'), amt),
-          status === 'Paid' ? h('label', { class: 'field' }, h('span', {}, 'Received on'), date) : '',
-          h('div', { class: 'form-actions' }, h('button', { class: 'btn', onclick: closeSheet }, 'Cancel'), h('button', { class: 'btn primary', onclick: function (e) {
-            e.target.disabled = true;
-            api('record_payment', { client_id: l.client_id, month: D.month, status: status, amount_inr: amt.value, paid_date: date.value })
-              .then(function () { closeSheet(); toast(status === 'Paid' ? 'Marked collected' : 'Marked billed'); refresh(); })
-              .catch(function (er) { e.target.disabled = false; toast(er.message); });
-          } }, 'Save'))]);
-      };
-      var right = [card(monthName(D.month, true) + ' ' + D.month.slice(0, 4) + ': ' + inr(D.collected) + ' of ' + inr(D.potential), lines, 'No fees expected this month.')];
-      if (f.service) right.push(h('p', { class: 'muted' }, 'With a service filter, a client\'s payments are split across services in proportion to their fees. Clear the filter to mark fees.'));
-      var ren = cal.renewals.filter(function (x) { return x.renewal_date >= todayIso(); }).slice(0, 12);
-      var left2 = card('Renewals in ' + cal.year, ren.map(function (x) {
-        var days = Math.round((new Date(x.renewal_date) - new Date(todayIso())) / 864e5);
-        return h('li', { class: 'row tap', onclick: function () { go('clients/' + x.client_id); } },
-          h('div', { class: 'main' }, h('div', { class: 't' }, x.client_name), h('div', { class: 's' }, x.service_type + ' \u00b7 ' + inr(x.monthly_fee_inr) + '/mo')),
-          h('div', { class: 'end' }, pill(nice(x.renewal_date), days <= 7 ? 'late' : days <= 30 ? 'soon' : '')));
-      }), 'No more renewals this year.');
-      v.appendChild(h('div', { class: 'grid two-wide' }, h('div', { class: 'grid' }, right), h('div', { class: 'grid' }, left2)));
-    }).catch(function (e) { failed(v, e); });
-  }
-
-  /* ---------- Reports ---------- */
-  function viewReports(v) {
-    if (!canMoney()) { go('clients'); return; }
-    var year = sessionStorage.getItem('lwx_ry') || todayIso().slice(0, 4);
-    setTop('Reports', [yearPicker(year, 'lwx_ry')]);
-    loading(v);
-    Promise.all([api('reports', { year: year }, { cache: true }), loadMaps()]).then(function (r) {
-      var R = r[0], T = R.totals; clear(v);
-      v.appendChild(h('p', { class: 'muted', style: 'margin:0 0 10px' }, R.year + (R.months_counted < 12 ? ', January to ' + monthName(R.through, true) : ', full year')));
-      v.appendChild(h('div', { class: 'tiles five' },
-        tile('Fees collected', lakh(T.collected), false, T.collection_rate !== null ? T.collection_rate + '% of fees due' : ''),
-        tile('Pending', lakh(T.pending), T.pending > 0),
-        tile('Fee potential', lakh(T.potential)),
-        tile('Profit after all costs', lakh(T.profit_on_collections), T.profit_on_collections < 0, 'collected \u2212 delivery \u2212 fixed'),
-        tile('Active clients', R.active_clients, false, R.clients_won.length + ' new this year')));
-      var hl = function (k, c, val, sub, warn) {
-        return h('button', { class: 'highlight', disabled: !c, onclick: c ? function () { go('clients/' + c.client_id); } : null },
-          h('div', { class: 'k' }, k), h('div', { class: 'hl-name' }, c ? c.client_name : '\u2013'), h('div', { class: 'hl-val num', style: warn ? 'color:var(--warn)' : null }, c ? val : ''), h('div', { class: 'muted' }, c ? sub : 'Not enough data yet'));
-      };
-      var mp = R.most_profitable, bm = R.best_margin_pct, tc = R.top_collected, pe = R.most_pending;
-      v.appendChild(h('div', { class: 'highlights' },
-        hl('Most profitable client', mp, mp && inr(mp.margin), mp && (mp.margin_pct !== null ? mp.margin_pct + '% margin on ' : 'on ') + inr(mp.potential) + ' fees'),
-        hl('Best margin', bm, bm && bm.margin_pct + '%', bm && inr(bm.margin) + ' profit'),
-        hl('Paid you the most', tc, tc && inr(tc.collected), 'collected this year'),
-        hl('Owes you the most', pe, pe && inr(pe.pending), 'pending', true)));
-      v.appendChild(h('div', { class: 'card' }, h('h3', {}, h('span', {}, 'Month by month')),
-        barChart(R.monthly, [
-          { key: 'collected', label: 'Collected', color: 'var(--good)' },
-          { key: 'cost', label: 'Delivery cost', color: 'var(--bad)' },
-          { key: 'potential', label: 'Fee potential', color: 'var(--muted)', outline: true }], { label: 'Collected, cost and potential by month' })));
       v.appendChild(h('div', { class: 'grid two-wide' },
-        tableCard('Clients by profit', R.clients, [['client_name', 'Client'], ['potential', 'Fees', 1], ['collected', 'Collected', 1], ['pending', 'Pending', 1], ['cost', 'Cost', 1], ['margin', 'Profit', 1], ['margin_pct', '%', 2]], function (row) { go('clients/' + row.client_id); }, 'margin'),
-        h('div', { class: 'grid' },
-          h('div', { class: 'card' }, h('h3', {}, h('span', {}, 'Work done this year')), R.work_done.length ? hbars(R.work_done.map(function (x) { return { name: x.name, amount: x.amount }; }), { color: 'var(--info)', fmt: function (n) { return n + ' units'; } }) : h('div', { class: 'empty' }, 'No finished tasks yet.')),
-          card('New clients this year', R.clients_won.map(function (c) {
-            return h('li', { class: 'row tap', onclick: function () { go('clients/' + c.client_id); } }, h('div', { class: 'main' }, h('div', { class: 't' }, c.name)), h('div', { class: 'end muted' }, nice(c.start_date)));
-          }), 'None yet.'))));
+        card('All costs', list(rows, 'No costs yet. Add rent, software, salaries and freelancer bills.')),
+        h('div', { class: 'stack' },
+          card('This month by category', d.by_category.length ? cats : h('div', { class: 'empty' }, 'Nothing this month.')),
+          card('Delivery cost rates', list(d.rates.map(function (x) {
+            return h('li', { class: 'row tap', onclick: function () { editRecord('Cost rates', x, render); } }, h('div', { class: 'main' }, h('div', { class: 't' }, x.service), h('div', { class: 's' }, 'per ' + x.unit + (x.paid_to ? ' \u00b7 ' + x.paid_to : '') + ' \u00b7 from ' + nice(x.effective_from))), h('div', { class: 'num strong' }, inr(x.cost_inr)));
+          }), 'Add what you pay per post, reel or shoot to see margin per client.'), h('button', { class: 'btn small', onclick: function () { editRecord('Cost rates', null, render); } }, '+ Rate')))));
     }).catch(function (e) { failed(v, e); });
   }
 
-  /* ---------- Spend ---------- */
-  function viewSpend(v) {
-    if (!canMoney()) { go('clients'); return; }
-    var year = sessionStorage.getItem('lwx_sy') || todayIso().slice(0, 4);
-    var f = JSON.parse(sessionStorage.getItem('lwx_sf') || 'null') || { client: '' };
-    setTop('Spend', [h('button', { class: 'btn', onclick: function () { editRecord('Expenses', null, function () { render(); }, { date: todayIso() }); } }, h('span', { html: ICON.plus }), 'Expense'), yearPicker(year, 'lwx_sy')]);
-    loading(v);
-    Promise.all([api('spend', { year: year, client_id: f.client }, { cache: true }), loadMaps()]).then(function (r) {
-      var S2 = r[0]; clear(v);
-      v.appendChild(filterBar(f, [['client', 'All clients', clientOptions()]], function () { sessionStorage.setItem('lwx_sf', JSON.stringify(f)); render(); }));
-      var kind = function (k) { return (S2.by_kind.filter(function (x) { return x.name === k; })[0] || { amount: 0 }).amount; };
-      v.appendChild(h('div', { class: 'tiles five' },
-        tile('Total spend', lakh(S2.total), false, S2.year + (S2.through ? ' to ' + monthName(S2.through) : '')),
-        tile('Delivery work', lakh(kind('Delivery')), false, 'tasks done \u00d7 cost rates'),
-        tile('Expenses', lakh(kind('Expense'))),
-        tile('Fixed costs', lakh(kind('Fixed')), false, f.client ? 'not split by client' : 'salaries, tools'),
-        tile('Cost vs fees', S2.cost_share_of_fees === null ? '\u2013' : S2.cost_share_of_fees + '%', S2.cost_share_of_fees > 60, 'of fee potential')));
-      v.appendChild(h('div', { class: 'card' }, h('h3', {}, h('span', {}, 'Spend by month')),
-        barChart(S2.monthly, [
-          { key: 'delivery', label: 'Delivery work', color: 'var(--info)' },
-          { key: 'expenses', label: 'Expenses', color: 'var(--accent)' },
-          { key: 'fixed', label: 'Fixed costs', color: 'var(--muted)' }], { stacked: true, label: 'Spend by month' })));
-      var box = function (title, items, color, empty) { return h('div', { class: 'card' }, h('h3', {}, h('span', {}, title)), items.length ? hbars(items, { color: color }) : h('div', { class: 'empty' }, empty)); };
-      v.appendChild(h('div', { class: 'grid three' },
-        box('Cost centres: who gets paid', S2.by_payee, 'var(--accent)', 'No costs yet. Add cost rates (More > Cost rates) and expenses.'),
-        box('By type of work', S2.by_service, 'var(--info)', 'No finished tasks with a cost rate yet.'),
-        box('By client', S2.by_client, 'var(--good)', 'No client costs yet.')));
-      v.appendChild(tableCard('Largest items', S2.largest, [['month', 'Month'], ['label', 'What'], ['who', 'Paid to'], ['client_name', 'Client'], ['amount', 'Amount', 1]], null, 'amount'));
-    }).catch(function (e) { failed(v, e); });
-  }
-
-  function tableCard(title, rows, cols, onRow, sortCol) {
-    var key = title, st = S.sort[key] || { col: sortCol || cols[1][0], dir: -1 };
-    var body = h('tbody');
-    var fill = function () {
-      clear(body);
-      rows.slice().sort(function (a, b) { var x = a[st.col], y = b[st.col]; return (typeof x === 'number' ? x - y : String(x).localeCompare(String(y))) * st.dir; })
-        .forEach(function (r) {
-          body.appendChild(h('tr', { style: onRow ? 'cursor:pointer' : null, onclick: onRow ? function () { onRow(r); } : null },
-            cols.map(function (c) {
-              var val = r[c[0]];
-              return h('td', { class: c[2] ? 'r' : null, style: (c[0] === 'margin' || c[0] === 'margin_pct') && val < 0 ? 'color:var(--bad)' : null },
-                c[2] === 1 ? inr(val) : c[2] === 2 ? (val === null || val === undefined ? '\u2013' : val) : val);
-            })));
-        });
+  function costForm() {
+    var I = {};
+    I.particular = h('input', { type: 'text', placeholder: 'e.g. Canva Pro, office rent' });
+    I.category = h('select', {}, S.meta.lists.cost_category.map(function (x) { return h('option', { value: x }, x); }));
+    I.amount_inr = h('input', { type: 'number', inputmode: 'numeric' });
+    I.billing_cycle = h('select', {}, S.meta.lists.cost_cycle.map(function (x) { return h('option', { value: x }, x); }));
+    I.bill_date = h('input', { type: 'date', value: todayIso() });
+    I.repeat = h('input', { type: 'checkbox', checked: true });
+    I.end_date = h('input', { type: 'date' });
+    I.client_id = h('select', {}, h('option', { value: '' }, 'Not for one client'), Object.keys(S.maps.Clients).map(function (k) { return h('option', { value: k }, S.maps.Clients[k].name); }));
+    I.paid_to = h('input', { type: 'text' });
+    var hint = h('small', {}, '');
+    var upd = function () {
+      var c = I.billing_cycle.value, a = Number(I.amount_inr.value) || 0;
+      I.repeat.disabled = c === 'One-time'; if (c === 'One-time') I.repeat.checked = false;
+      hint.textContent = c === 'Yearly' ? 'Counted as ' + inr(a / 12) + ' a month for 12 months' + (I.repeat.checked ? ', every year' : '') : c === 'Monthly' && I.repeat.checked ? 'Added every month automatically' : '';
     };
-    var head = h('tr', {}, cols.map(function (c) {
-      return h('th', { class: c[2] ? 'r' : null, onclick: function () { st = { col: c[0], dir: st.col === c[0] ? -st.dir : -1 }; S.sort[key] = st; fill(); } }, c[1]);
-    }));
-    fill();
-    return h('div', { class: 'card' }, h('h3', {}, h('span', {}, title)),
-      rows.length ? h('div', { class: 'scroll-x' }, h('table', { class: 'data' }, h('thead', {}, head), body)) : h('div', { class: 'empty' }, 'Nothing yet.'));
+    [I.billing_cycle, I.amount_inr, I.repeat].forEach(function (x) { x.addEventListener('input', upd); x.addEventListener('change', upd); });
+    I.billing_cycle.value = 'Monthly'; upd();
+    var save = h('button', { class: 'btn primary', onclick: function () {
+      if (!I.particular.value.trim() || !(Number(I.amount_inr.value) > 0)) { toast('Give the particular and the amount'); return; }
+      save.disabled = true;
+      api('create', { table: 'Costs', record: { particular: I.particular.value.trim(), category: I.category.value, amount_inr: I.amount_inr.value, billing_cycle: I.billing_cycle.value,
+        bill_date: I.bill_date.value, repeat: I.repeat.checked ? 'Yes' : 'No', end_date: I.end_date.value, client_id: I.client_id.value, paid_to: I.paid_to.value } })
+        .then(function () { closeSheet(); toast('Cost added'); render(); }).catch(function (e) { save.disabled = false; toast(e.message); });
+    } }, 'Save cost');
+    openSheet('New cost', [
+      h('div', { class: 'two-col' }, fieldWrap('Particular', I.particular), fieldWrap('Category', I.category)),
+      h('div', { class: 'two-col' }, fieldWrap('Amount per bill (\u20b9)', I.amount_inr), h('label', { class: 'field' }, h('span', {}, 'Type'), I.billing_cycle, hint)),
+      h('div', { class: 'two-col' }, fieldWrap('Bill date', I.bill_date), fieldWrap('Stop after (optional)', I.end_date)),
+      h('label', { class: 'check-line' }, I.repeat, h('span', {}, 'Repeat and add to monthly expenses automatically')),
+      h('div', { class: 'two-col' }, fieldWrap('For a client', I.client_id), fieldWrap('Paid to', I.paid_to)),
+      h('div', { class: 'form-actions' }, h('button', { class: 'btn', onclick: closeSheet }, 'Cancel'), save)]);
   }
 
-  /* ---------- More: every table, team and access ---------- */
-  function readable(t) {
-    var fin = !!S.meta.tables.Finance[t];
-    if (fin) return canMoney();
-    if (t === 'Change log') return rank() >= 3;
-    return true;
-  }
-
-  function viewMore(v, rest) {
-    if (rest[0] === 'access') return viewAccess(v);
-    if (rest[0]) return viewTable(v, decodeURIComponent(rest[0]));
-    setTop('More');
-    clear(v);
-    var items = [];
-    ['Operations', 'Finance'].forEach(function (b) {
-      Object.keys(S.meta.tables[b]).filter(readable).forEach(function (t) {
-        items.push(h('li', { class: 'row tap', onclick: function () { go('more/' + encodeURIComponent(t)); } },
-          h('div', { class: 'main' }, h('div', { class: 't' }, t), h('div', { class: 's' }, b === 'Finance' ? 'Finance sheet (private)' : 'Operations sheet')), h('span', { class: 'muted' }, '\u203a')));
-      });
-    });
-    var cards = [card('All records', items, '')];
-    if (isOwner()) cards.push(card('Team and access', [h('li', { class: 'row tap', onclick: function () { go('more/access'); } },
-      h('div', { class: 'main' }, h('div', { class: 't' }, 'Sign-in links and agent keys'), h('div', { class: 's' }, 'Give people and AI agents their own access')), h('span', { class: 'muted' }, '\u203a'))], ''));
-    cards.push(card('You', [h('li', { class: 'row' },
-      h('div', { class: 'main' }, h('div', { class: 't' }, S.me.name), h('div', { class: 's' }, S.me.role + ' \u00b7 ' + S.me.member_id)),
-      h('button', { class: 'btn small', onclick: function () { if (confirm('Sign out on this device?')) signOut(); } }, 'Sign out'))], ''));
-    v.appendChild(h('div', { class: 'grid two' }, cards));
-  }
-
-  function viewTable(v, table) {
-    var spec = S.meta.tables.Operations[table] || S.meta.tables.Finance[table];
-    if (!spec || !readable(table)) { go('more'); return; }
-    var canAdd = !spec.system && (S.meta.tables.Finance[table] ? canMoney() : rank() >= 3 || (rank() === 2 && (table === 'Deliverables' || table === 'Reminders')));
-    setTop(table, canAdd ? [h('button', { class: 'btn primary', onclick: function () { editRecord(table, null, function () { render(); }); } }, h('span', { html: ICON.plus }), 'Add')] : []);
+  /* ---------- Calendar ---------- */
+  function viewCalendar(v) {
+    var y = sessionStorage.getItem('lwx_cy') || todayIso().slice(0, 4);
+    setTop('Calendar', [yearPicker(y, function (x) { sessionStorage.setItem('lwx_cy', x); render(); })], isAdmin() ? 'Revenue and profit, month by month' : 'Your clients\' revenue, month by month');
     loading(v);
-    var q = '';
-    Promise.all([api(table === 'Change log' ? 'log' : 'list', table === 'Change log' ? { limit: 300 } : { table: table }, { cache: true }), loadMaps()]).then(function (r) {
-      var rows = r[0].rows, cols = spec.columns.map(function (c) { return c[0]; }).slice(0, table === 'Change log' ? 7 : 8);
-      var body = h('tbody');
-      var fill = function () {
-        clear(body);
-        rows.filter(function (x) { return !q || JSON.stringify(x).toLowerCase().indexOf(q) >= 0; }).forEach(function (x) {
-          body.appendChild(h('tr', { style: spec.system ? null : 'cursor:pointer', onclick: spec.system ? null : function () { editRecord(table, x, function () { render(); }); } },
-            cols.map(function (c) {
-              var val = x[c];
-              if (c === 'client_id' && val) val = cname(val);
-              if ((c === 'assigned_to' || c === 'owner' || c === 'paid_to' || c === 'actor_id') && S.maps.Team[val]) val = mname(val);
-              if (/_inr$/.test(c)) return h('td', { class: 'r' }, inr(val));
-              return h('td', {}, val === null || val === undefined ? '' : String(val).slice(0, 80));
-            })));
-        });
-      };
-      var search = h('input', { type: 'search', placeholder: 'Search ' + table, 'aria-label': 'Search', oninput: function () { q = search.value.toLowerCase(); fill(); } });
-      fill();
-      clear(v).appendChild(h('div', { class: 'toolbar' }, h('button', { class: 'btn small', onclick: function () { go('more'); } }, '\u2190 More'), search, h('span', { class: 'muted', style: 'align-self:center' }, rows.length + ' rows')));
-      v.appendChild(h('div', { class: 'card scroll-x' }, h('table', { class: 'data' }, h('thead', {}, h('tr', {}, cols.map(function (c) { return h('th', { class: /_inr$/.test(c) ? 'r' : null }, c.replace(/_/g, ' ')); }))), body)));
+    api('calendar', { year: y }, { cache: true }).then(function (d) {
+      clear(v);
+      var T = d.totals, cur = d.current_month;
+      v.appendChild(h('div', { class: 'tiles' },
+        tile('Collected ' + y, inr(T.collected), { tone: 'brand' }), tile('Billed ' + y, inr(T.billed)),
+        isAdmin() ? tile('Costs ' + y, inr(T.costs)) : '', isAdmin() ? tile('Profit ' + y, inr(T.profit), { tone: T.profit < 0 ? 'alert' : 'good' }) : ''));
+      var rows = d.months.map(function (x) { var o = Object.assign({}, x); o.future = x.month > cur; return o; });
+      var series = isAdmin() ? [{ key: 'collected', label: 'Collected', color: 'var(--chart)' }, { key: 'costs', label: 'Costs', color: 'var(--chart-2)' }, { key: 'profit', label: 'Profit', color: 'var(--accent)' }]
+        : [{ key: 'collected', label: 'Collected', color: 'var(--chart)' }, { key: 'billed', label: 'Billed', color: 'var(--chart-2)' }];
+      v.appendChild(card('Month by month', barChart(rows, series, { label: 'Month by month ' + y, selected: cur, onClick: function (r) { sessionStorage.setItem('lwx_fm', r.month); go('fees'); } })));
+      v.appendChild(h('div', { class: 'cal-grid' }, d.months.map(function (x) {
+        return h('button', { class: 'cal-cell' + (x.month === cur ? ' now' : '') + (x.month > cur ? ' future' : ''), onclick: function () { sessionStorage.setItem('lwx_fm', x.month); go('fees'); } },
+          h('div', { class: 'cal-m' }, monthName(x.month)),
+          h('div', { class: 'cal-v num' }, lakh(x.collected)), h('div', { class: 'tiny muted' }, 'collected'),
+          isAdmin() ? h('div', { class: 'cal-p num ' + (x.profit < 0 ? 'bad' : 'good') }, (x.profit < 0 ? '' : '+') + lakh(x.profit) + ' profit') : h('div', { class: 'tiny muted' }, lakh(x.billed) + ' billed'));
+      })));
     }).catch(function (e) { failed(v, e); });
   }
 
-  function viewAccess(v) {
-    if (!isOwner()) { go('more'); return; }
-    setTop('Team and access', [h('button', { class: 'btn primary', onclick: function () { editRecord('Team', null, function () { loadMaps().then(render); }); } }, h('span', { html: ICON.plus }), 'Person or agent')]);
+  /* ---------- Approvals ---------- */
+  function viewApprovals(v) {
+    setTop(isAdmin() ? 'Approvals' : 'My requests', [], isAdmin() ? 'Changes from salespeople wait here for you.' : 'Your changes, and what an Admin decided.');
+    loading(v);
+    Promise.all([api('approvals', {}), loadMaps()]).then(function (res) { var rows = res[0];
+      clear(v);
+      var pend = rows.filter(function (r) { return r.status === 'Pending'; }), done = rows.filter(function (r) { return r.status !== 'Pending'; });
+      S.pending = pend.length; renderTabs();
+      var item = function (r) {
+        var skip = { approval: 1, status: 1, next_due_date: 1 }; skip[S.meta.tables[r.table] ? S.meta.tables[r.table].id : ''] = 1;
+        var fmt = function (k, val) {
+          if (val === '' || val === undefined || val === null) return '\u2013';
+          if (/_inr$/.test(k)) return inr(val);
+          if (k === 'client_id') return cname(val);
+          if (k === 'salesperson' || k === 'assigned_to' || k === 'owner') return mname(val);
+          if (/date$/.test(k)) return nice(String(val));
+          return String(val);
+        };
+        var fields = Object.keys(r.proposed).filter(function (k) { return r.proposed[k] !== '' && !skip[k]; });
+        var diff = h('table', { class: 'diff' }, h('tbody', {}, fields.slice(0, 14).map(function (k) {
+          var was = r.current ? r.current[k] : '';
+          return h('tr', {}, h('th', {}, label(k)), r.action === 'Update' ? h('td', { class: 'was' }, fmt(k, was)) : '', h('td', {}, fmt(k, r.proposed[k])));
+        })));
+        return h('li', { class: 'approval' },
+          h('div', { class: 'ap-head' }, h('div', {}, h('div', { class: 't' }, r.summary), h('div', { class: 's muted' }, r.requested_by_name + ' \u00b7 ' + nice(String(r.requested_at).slice(0, 10)) + ' \u00b7 ' + r.cr_id)), pill(r.status, r.status === 'Pending' ? 'soon' : r.status === 'Rejected' ? 'late' : '')),
+          r.status === 'Pending' ? diff : r.reason ? h('div', { class: 'muted small' }, 'Reason: ' + r.reason) : '',
+          r.status === 'Pending' && isAdmin() ? h('div', { class: 'ap-actions' },
+            h('button', { class: 'btn danger', onclick: function () { var why = prompt('Why reject it? The salesperson sees this.'); if (why === null) return; api('decide', { cr_id: r.cr_id, approve: false, reason: why }).then(function () { toast('Rejected'); render(); }).catch(function (e) { toast(e.message); }); } }, 'Reject'),
+            h('button', { class: 'btn primary', onclick: function () { api('decide', { cr_id: r.cr_id, approve: true }).then(function () { toast('Approved'); render(); }).catch(function (e) { toast(e.message); }); } }, 'Approve')) : '');
+      };
+      v.appendChild(card('Waiting (' + pend.length + ')', pend.length ? h('ul', { class: 'list' }, pend.map(item)) : h('div', { class: 'empty' }, 'Nothing waiting.')));
+      if (done.length) v.appendChild(card('Decided', h('ul', { class: 'list' }, done.slice(0, 40).map(item))));
+    }).catch(function (e) { failed(v, e); });
+  }
+
+  /* ---------- Reminders ---------- */
+  function reminderRow(r) {
+    var t = todayIso();
+    var chk = h('button', { class: 'check', 'aria-label': 'Mark done', html: IC('<path d="m5 12.5 4.5 4.5L19 7.5"/>', 18), onclick: function (e) {
+      e.stopPropagation(); chk.classList.add('on');
+      api('update', { table: 'Reminders', id: r.reminder_id, changes: { status: 'Done' } }).then(function () { toast('Done \u2713'); render(); }).catch(function (err) { chk.classList.remove('on'); toast(err.message); });
+    } });
+    return h('li', { class: 'row tap', onclick: function () { editRecord('Reminders', r, render); } }, chk,
+      h('div', { class: 'main' }, h('div', { class: 't' }, r.text), h('div', { class: 's' }, [cname(r.client_id), mname(r.owner)].filter(Boolean).join(' \u00b7 '))),
+      h('div', { class: 'end' }, pill(nice(r.due_date), r.due_date < t ? 'late' : r.due_date <= addDays(t, 2) ? 'soon' : '')));
+  }
+
+  function viewReminders(v) {
+    setTop('Reminders', [addBtn('Reminder', function () { editRecord('Reminders', null, render); })]);
+    loading(v);
+    Promise.all([api('list', { table: 'Reminders', filter: { status: ['Open', 'Snoozed'] } }, { cache: true }), loadMaps()]).then(function (r) {
+      clear(v);
+      var rows = r[0].rows.sort(function (a, b) { return String(a.due_date).localeCompare(String(b.due_date)); });
+      v.appendChild(card('Open', list(rows.map(reminderRow), 'No open reminders.')));
+    }).catch(function (e) { failed(v, e); });
+  }
+
+  /* ---------- Team and access (Admin) ---------- */
+  function viewTeam(v) {
+    setTop('Team and access', [addBtn('Person', function () { editRecord('Team', null, function () { loadMaps().then(render); }); })]);
     loading(v);
     Promise.all([loadMaps(), api('list_keys', {})]).then(function (r) {
       var keys = r[1]; clear(v);
       var members = Object.keys(S.maps.Team).map(function (k) { return S.maps.Team[k]; });
+      var roleNote = { Admin: 'Sees and changes everything', Salesperson: 'Own clients only; changes need approval', 'Service Team': 'Tasks only, no money; marks delivered' };
       v.appendChild(h('div', { class: 'grid two' },
-        card('People and agents', members.map(function (m) {
+        card('People', list(members.map(function (m) {
           var n = keys.filter(function (k) { return k.member_id === m.member_id; }).length;
           return h('li', { class: 'row' },
-            h('div', { class: 'main' }, h('div', { class: 't' }, m.name), h('div', { class: 's' }, [m.role, m.job, m.kind, m.active === 'No' ? 'inactive' : '', n ? n + ' key' + (n > 1 ? 's' : '') : 'no key yet'].filter(Boolean).join(' \u00b7 '))),
+            h('div', { class: 'main' }, h('div', { class: 't' }, m.name, ' ', pill(m.role)), h('div', { class: 's' }, [roleNote[m.role], m.job, m.telegram_id ? 'Telegram linked' : '', m.active === 'No' ? 'inactive' : '', n ? n + ' key' + (n > 1 ? 's' : '') : 'no key yet'].filter(Boolean).join(' \u00b7 '))),
             h('button', { class: 'btn small', onclick: function () { editRecord('Team', m, function () { loadMaps().then(render); }); } }, 'Edit'),
-            m.active === 'Yes' ? h('button', { class: 'btn primary small', onclick: function () { makeKey(m); } }, m.kind === 'Agent' ? 'New key' : 'Sign-in link') : '');
-        }), 'Nobody yet.'),
-        card('Active keys', keys.map(function (k) {
+            m.active === 'Yes' ? h('button', { class: 'btn primary small', onclick: function () { makeKey(m); } }, 'Sign-in link') : '');
+        }))),
+        card('Active keys', list(keys.map(function (k) {
           return h('li', { class: 'row' },
-            h('div', { class: 'main' }, h('div', { class: 't' }, k.label + (k.finance ? ' \u00b7 money access' : '')), h('div', { class: 's' }, mname(k.member_id) + ' \u00b7 ends \u2026' + k.ends_with + ' \u00b7 ' + (k.created || '').slice(0, 10))),
+            h('div', { class: 'main' }, h('div', { class: 't' }, k.label), h('div', { class: 's' }, mname(k.member_id) + ' \u00b7 ends \u2026' + k.ends_with + ' \u00b7 ' + (k.created || '').slice(0, 10))),
             h('button', { class: 'btn small danger', onclick: function () {
               if (!confirm('Revoke this key? Whoever uses it loses access at once.')) return;
               api('revoke_key', { key_id: k.key_id }).then(function () { toast('Revoked'); render(); }).catch(function (e) { toast(e.message); });
             } }, 'Revoke'));
-        }), 'No keys.')));
+        }), 'No keys.'))));
+      v.appendChild(card('All records', list(Object.keys(S.meta.tables).map(function (t) {
+        return h('li', { class: 'row tap', onclick: function () { go('more/table/' + encodeURIComponent(t)); } }, h('div', { class: 'main' }, h('div', { class: 't' }, t)), h('span', { class: 'muted' }, '\u203a'));
+      }))));
     }).catch(function (e) { failed(v, e); });
   }
 
   function makeKey(m) {
-    var fin = h('input', { type: 'checkbox' });
-    openSheet('Access for ' + m.name, [
-      h('p', { class: 'muted' }, m.kind === 'Agent'
-        ? 'Creates an API key for this agent. It acts with the role set on its Team row (' + m.role + ').'
-        : 'Creates a personal sign-in link. ' + m.name + ' opens it once on each device. Role: ' + m.role + '.'),
-      m.role !== 'Viewer' ? h('label', { class: 'field', style: 'display:flex;gap:10px;align-items:center' }, fin, h('span', { style: 'margin:0' }, 'Also allow money (Finance sheet). Leave off unless you are sure.')) : '',
-      h('div', { class: 'form-actions' }, h('button', { class: 'btn primary', onclick: function () {
-        api('create_key', { member_id: m.member_id, label: m.name, finance: fin.checked }).then(function (k) {
-          var link = location.origin + location.pathname + '?k=' + k.key;
-          var shown = m.kind === 'Agent' ? k.key : link;
-          var box = h('textarea', { readonly: true, rows: 3 }); box.value = shown;
-          openSheet('Shown once: copy it now', [
-            h('p', { class: 'muted' }, m.kind === 'Agent' ? 'Put this key in the agent\'s settings. The data link address is in config.js.' : 'Send this link to ' + m.name + ' privately (WhatsApp or Telegram). Anyone with it can sign in as them.'),
-            h('label', { class: 'field' }, box),
-            h('div', { class: 'form-actions' },
-              navigator.share ? h('button', { class: 'btn', onclick: function () { navigator.share({ text: shown }).catch(function () { }); } }, 'Share') : '',
-              h('button', { class: 'btn primary', onclick: function () { box.select(); navigator.clipboard.writeText(shown).then(function () { toast('Copied'); }); } }, 'Copy'))]);
-        }).catch(function (e) { toast(e.message); });
-      } }, 'Create'))]);
+    api('create_key', { member_id: m.member_id, label: m.name }).then(function (k) {
+      var link = location.origin + location.pathname + '?k=' + k.key;
+      var box = h('textarea', { readonly: true, rows: 3 }); box.value = link;
+      openSheet('Shown once: copy it now', [
+        h('p', { class: 'muted' }, 'Send this link to ' + m.name + ' privately (WhatsApp or Telegram). Anyone with it can sign in as them, with the ' + m.role + ' role.'),
+        h('label', { class: 'field' }, box),
+        h('div', { class: 'form-actions' },
+          navigator.share ? h('button', { class: 'btn', onclick: function () { navigator.share({ text: link }).catch(function () { }); } }, 'Share') : '',
+          h('button', { class: 'btn primary', onclick: function () { box.select(); navigator.clipboard.writeText(link).then(function () { toast('Copied'); }); } }, 'Copy'))]);
+    }).catch(function (e) { toast(e.message); });
   }
 
-  /* ---------- record form (works for every table) ---------- */
-  function label(name) {
-    var t = name.replace(/_id$/, '').replace(/_inr$/, ' (\u20b9)').replace(/_/g, ' ');
-    return t.charAt(0).toUpperCase() + t.slice(1);
+  /* ---------- More (phone) and the raw table view ---------- */
+  function viewMore(v, rest) {
+    if (rest[0] === 'table') return viewTable(v, decodeURIComponent(rest[1] || ''));
+    setTop('More');
+    clear(v);
+    var items = screens().filter(function (t) { return !t[2]; }).map(function (t) {
+      return h('li', { class: 'row tap', onclick: function () { go(t[0]); } }, h('span', { class: 'ti', html: ICON[t[0]] }), h('div', { class: 'main' }, h('div', { class: 't' }, t[1])),
+        t[0] === 'approvals' && S.pending ? h('b', { class: 'badge static' }, String(S.pending)) : '', h('span', { class: 'muted' }, '\u203a'));
+    });
+    if (items.length) v.appendChild(card('', list(items)));
+    v.appendChild(card('You', list([h('li', { class: 'row' },
+      h('div', { class: 'main' }, h('div', { class: 't' }, S.me.name), h('div', { class: 's' }, S.me.role + ' \u00b7 ' + S.me.member_id)),
+      h('button', { class: 'btn small', onclick: function () { if (confirm('Sign out on this device?')) signOut(); } }, 'Sign out'))])));
   }
 
+  function viewTable(v, table) {
+    var spec = S.meta.tables[table];
+    if (!spec || !isAdmin()) { go('more'); return; }
+    setTop(table, spec.system || table === 'Billing periods' ? [] : [addBtn('Add', function () { editRecord(table, null, render); })]);
+    loading(v);
+    Promise.all([api('list', { table: table, limit: 2000 }), loadMaps()]).then(function (r) {
+      var rows = r[0].rows, cols = spec.columns.map(function (c) { return c[0]; }).slice(0, 9), q = '';
+      var body = h('tbody');
+      var fill = function () {
+        clear(body);
+        rows.filter(function (x) { return !q || JSON.stringify(x).toLowerCase().indexOf(q) >= 0; }).slice(0, 500).forEach(function (x) {
+          body.appendChild(h('tr', { style: spec.system ? null : 'cursor:pointer', onclick: spec.system ? null : function () { editRecord(table, x, render); } }, cols.map(function (c) {
+            var val = x[c];
+            if (c === 'client_id' && val) val = cname(val);
+            if ((c === 'assigned_to' || c === 'owner' || c === 'salesperson' || c === 'requested_by' || c === 'actor_id') && S.maps.Team[val]) val = mname(val);
+            return /_inr$/.test(c) ? h('td', { class: 'r num' }, inr(val)) : h('td', {}, val === null || val === undefined ? '' : String(val).slice(0, 80));
+          })));
+        });
+      };
+      var search = h('input', { type: 'search', placeholder: 'Search ' + table, 'aria-label': 'Search', oninput: function () { q = search.value.toLowerCase(); fill(); } });
+      fill();
+      clear(v).appendChild(h('div', { class: 'toolbar' }, h('button', { class: 'btn small', onclick: function () { go('team'); } }, '\u2190 Team'), search, h('span', { class: 'muted', style: 'align-self:center' }, rows.length + ' rows')));
+      v.appendChild(h('div', { class: 'card scroll-x' }, h('table', { class: 'data' }, h('thead', {}, h('tr', {}, cols.map(function (c) { return h('th', { class: /_inr$/.test(c) ? 'r' : null }, c.replace(/_/g, ' ')); }))), body)));
+    }).catch(function (e) { failed(v, e); });
+  }
+
+  /* ---------- sheet and the generic record form ---------- */
   function openSheet(title, children) {
     $('sheet-title').textContent = title;
     var b = clear($('sheet-body')); add(b, children);
-    $('sheet').hidden = false;
-    var first = b.querySelector('input,select,textarea'); if (first && window.innerWidth > 700) first.focus();
+    $('sheet').hidden = false; document.body.classList.add('sheet-open');
+    var first = b.querySelector('input:not([type=radio]):not([type=checkbox]),select,textarea'); if (first && window.innerWidth > 700) first.focus();
   }
-  function closeSheet() { $('sheet').hidden = true; }
+  function closeSheet() { $('sheet').hidden = true; document.body.classList.remove('sheet-open'); }
 
-  function refOptions(target) {
-    if (S.maps[target]) {
-      return Object.keys(S.maps[target]).map(function (k) { var x = S.maps[target][k]; return [k, x.name || k]; })
-        .sort(function (a, b) { return a[1].localeCompare(b[1]); });
-    }
-    return null;
+  function label(name) {
+    var t = name.replace(/_id$/, '').replace(/_inr$/, ' (\u20b9)').replace(/_qty$/, '').replace(/_/g, ' ');
+    return t.charAt(0).toUpperCase() + t.slice(1);
   }
+  var HIDE_FIELDS = { approval: 1, billing_id: 1, received_inr: 1 };
+  var DELETABLE = { Clients: 1, Services: 1, Payments: 1, Tasks: 1, Reminders: 1, Costs: 1, 'Cost rates': 1, 'Billing periods': 1 };
+  var ARCHIVABLE = { Clients: 1, Services: 1, Tasks: 1, Reminders: 1, Team: 1, 'Billing periods': 1 };
 
   function editRecord(table, rec, after, preset) {
-    var spec = S.meta.tables.Operations[table] || S.meta.tables.Finance[table];
+    var spec = S.meta.tables[table];
     var idCol = spec.id, isNew = !rec, inputs = {};
     var data = rec ? Object.assign({}, rec) : Object.assign({}, preset || {});
-    if (isNew && table === 'Deliverables') { data.quantity = data.quantity || 1; if (!data.assigned_to) data.assigned_to = S.me.member_id; }
     if (isNew && table === 'Reminders' && !data.owner) data.owner = S.me.member_id;
-    var fields = spec.columns.filter(function (c) { return c[0] !== idCol; }).map(function (c) {
+    var fields = spec.columns.filter(function (c) {
+      if (c[0] === idCol || HIDE_FIELDS[c[0]]) return false;
+      if (table === 'Clients' && c[0] === 'salesperson' && !isAdmin()) return false;
+      return true;
+    }).map(function (c) {
       var name = c[0], typ = c[1], el;
-      if (typ.indexOf('list:') === 0) {
-        el = h('select', {}, h('option', { value: '' }, '\u2013'), S.meta.lists[typ.slice(5)].map(function (o) { return h('option', { value: o }, o); }));
-      } else if (typ.indexOf('ref:') === 0 && refOptions(typ.slice(4))) {
-        el = h('select', {}, h('option', { value: '' }, '\u2013'), refOptions(typ.slice(4)).map(function (o) { return h('option', { value: o[0] }, o[1]); }));
-      } else if (typ === 'date') {
-        el = h('input', { type: 'date' });
-      } else if (typ === 'number') {
-        el = h('input', { type: 'number', inputmode: 'numeric', step: '1' });
-      } else if (name === 'notes' || name === 'text' || name === 'description') {
-        el = h('textarea', {});
-      } else {
-        el = h('input', { type: name === 'contact_phone' ? 'tel' : name === 'email' ? 'email' : name === 'link' ? 'url' : 'text', placeholder: name === 'period' ? 'YYYY-MM' : '' });
-      }
+      if (typ.indexOf('list:') === 0) el = h('select', {}, h('option', { value: '' }, '\u2013'), S.meta.lists[typ.slice(5)].map(function (o) { return h('option', { value: o }, o); }));
+      else if (typ === 'ref:Clients' || typ === 'ref:Team') {
+        var map = S.maps[typ.slice(4)];
+        el = h('select', {}, h('option', { value: '' }, '\u2013'), Object.keys(map).map(function (k) { return [k, map[k].name]; }).sort(function (a, b) { return String(a[1]).localeCompare(String(b[1])); }).map(function (o) { return h('option', { value: o[0] }, o[1]); }));
+      } else if (typ === 'date') el = h('input', { type: 'date' });
+      else if (typ === 'number') el = h('input', { type: 'number', inputmode: 'numeric', step: '1' });
+      else if (name === 'notes' || name === 'text') el = h('textarea', {});
+      else el = h('input', { type: name === 'phone' ? 'tel' : name === 'email' ? 'email' : name === 'link' ? 'url' : 'text' });
       el.value = data[name] === undefined || data[name] === null ? '' : data[name];
       inputs[name] = el;
       return h('label', { class: 'field' }, h('span', {}, label(name)), el, h('small', {}, c[2]));
@@ -874,23 +1016,23 @@
       save.disabled = true; save.textContent = 'Saving\u2026';
       api(isNew ? 'create' : 'update', isNew ? { table: table, record: out } : { table: table, id: rec[idCol], changes: out })
         .then(function (res) {
-          closeSheet(); toast(isNew ? 'Added ' + res[idCol] : 'Saved');
-          if (table === 'Clients' || table === 'Team' || table === 'Projects') loadMaps().then(function () { (after || render)(); });
-          else (after || render)();
+          closeSheet(); saved(res, isNew ? 'Added' : 'Saved');
+          if (table === 'Clients' || table === 'Team') loadMaps().then(function () { (after || render)(); }); else (after || render)();
         })
         .catch(function (e) { save.disabled = false; save.textContent = 'Save'; toast(e.message); });
-    } }, 'Save');
-    var archive = !isNew && ['Clients', 'Projects', 'Deliverables', 'Reminders', 'Team', 'Contracts', 'Invoices'].indexOf(table) >= 0 && rank() >= 3
-      ? h('button', { class: 'btn danger', style: 'margin-right:auto', onclick: function () {
-        if (!confirm('Archive ' + rec[idCol] + '? It is kept, just hidden from open lists.')) return;
-        api('archive', { table: table, id: rec[idCol] }).then(function () { closeSheet(); toast('Archived'); (after || render)(); }).catch(function (e) { toast(e.message); });
-      } }, 'Archive') : '';
-    var del = !isNew && (table === 'Deliverables' || table === 'Reminders') && rank() >= 3
-      ? h('button', { class: 'btn danger', onclick: function () {
-        if (!confirm('Delete ' + rec[idCol] + (rec.title ? ' "' + rec.title + '"' : '') + '?\n\nUse this only for something entered by mistake. It disappears from the sheet; a copy stays in the Change log.')) return;
-        api('delete', { table: table, id: rec[idCol] }).then(function () { closeSheet(); toast('Deleted ' + rec[idCol]); (after || render)(); }).catch(function (e) { toast(e.message); });
-      } }, 'Delete') : '';
-    openSheet((isNew ? 'New ' : '') + table.replace(/s$/, '') + (isNew ? '' : ' ' + rec[idCol]), [fields, h('div', { class: 'form-actions', style: 'flex-wrap:wrap' }, archive, del, h('button', { class: 'btn', onclick: closeSheet }, 'Cancel'), save)]);
+    } }, isSales() && table !== 'Reminders' ? 'Send for approval' : 'Save');
+    var archive = !isNew && ARCHIVABLE[table] && isAdmin() ? h('button', { class: 'btn danger', style: 'margin-right:auto', onclick: function () {
+      if (!confirm('Archive ' + rec[idCol] + '? It is kept, and stops counting from now on.')) return;
+      api('archive', { table: table, id: rec[idCol] }).then(function () { closeSheet(); toast('Archived'); (after || render)(); }).catch(function (e) { toast(e.message); });
+    } }, table === 'Billing periods' ? 'Cancel period' : 'Archive') : '';
+    var del = !isNew && DELETABLE[table] && isAdmin() ? h('button', { class: 'btn danger', onclick: function () {
+      if (!confirm('Delete ' + rec[idCol] + '?\n\nOnly for something entered by mistake. A copy stays in the Change log.')) return;
+      api('delete', { table: table, id: rec[idCol] }).then(function () { closeSheet(); toast('Deleted ' + rec[idCol]); (after || render)(); }).catch(function (e) { toast(e.message); });
+    } }, 'Delete') : '';
+    var title = (isNew ? 'New ' : 'Edit ') + table.replace(/ies$/, 'y').replace(/s$/, '').toLowerCase();
+    openSheet(title.charAt(0).toUpperCase() + title.slice(1) + (isNew ? '' : ' ' + rec[idCol]), [
+      isSales() && table !== 'Reminders' ? h('p', { class: 'muted small' }, 'An Admin approves this change before it is saved.') : '',
+      fields, h('div', { class: 'form-actions', style: 'flex-wrap:wrap' }, archive, del, h('button', { class: 'btn', onclick: closeSheet }, 'Cancel'), save)]);
   }
 
   /* ---------- boot ---------- */
@@ -898,17 +1040,18 @@
     $('sheet').addEventListener('click', function (e) { if (e.target.hasAttribute('data-close')) closeSheet(); });
     document.addEventListener('keydown', function (e) { if (e.key === 'Escape') closeSheet(); });
     if (!API || API.indexOf('http') !== 0) {
-      clear($('view')).appendChild(h('div', { class: 'signin card', style: 'padding:24px' }, h('h2', {}, 'Almost there'), h('p', { class: 'muted' }, 'Put the data link address (the web app URL ending in /exec) into config.js.')));
-      $('nav').hidden = true; return;
+      clear($('view')).appendChild(h('div', { class: 'card pad' }, h('h2', {}, 'Almost there'), h('p', { class: 'muted' }, 'Put the data link address (the web app URL ending in /exec) into config.js.')));
+      return;
     }
     var m = location.search.match(/[?&]k=([A-Za-z0-9]+)/);
     if (m) { localStorage.setItem('lwx_key', m[1]); history.replaceState(null, '', location.pathname + location.hash); }
     S.key = localStorage.getItem('lwx_key');
     if (!S.key) return renderSignIn();
-    $('nav').hidden = false; $('top').hidden = false;
+    document.body.classList.remove('signed-out');
     loading($('view'));
     Promise.all([api('whoami', {}, { cache: true }), api('meta', {}, { cache: true })]).then(function (r) {
       S.me = r[0]; S.meta = r[1];
+      document.body.dataset.role = S.me.role;
       window.onhashchange = render;
       render();
     }).catch(function (e) { if (S.key) failed($('view'), e); });

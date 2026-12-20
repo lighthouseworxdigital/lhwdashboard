@@ -8,38 +8,73 @@ const env = load();
 const C = env.ctx;
 const logs = []; const orig = console.log; console.log = m => logs.push(String(m)); C.setup(); console.log = orig;
 const KEY = logs.find(l => /OWNER ACCESS KEY/.test(l)).split(': ').pop();
-fs.writeFileSync(__dirname + '/key.txt', KEY);
+// Mock keys go to test/shots (gitignored), never key.txt, which holds the live key.
+fs.mkdirSync(__dirname + '/shots', { recursive: true });
 
-const call = (action, params) => JSON.parse(C.doPost({ parameter: {}, postData: { contents: JSON.stringify({ key: KEY, action, params }) } }).s);
+const call = (action, params, key = KEY) => { const r = JSON.parse(C.doPost({ parameter: {}, postData: { contents: JSON.stringify({ key, action, params }) } }).s); if (!r.ok) console.error(action, r); return r.data; };
 const t = C.today_();
 const d = n => C.addDays_(t, n);
-[['Ruheen Developers', 'Real estate', 'Jaipur', 'Mahendra ji', '9800000001'], ['Brajeshwar Builders', 'Real estate', 'Jaipur'], ['Puja Prime II', 'Real estate', 'Jaipur'],
- ['Swaraj Kotputli', 'Real estate', 'Kotputli'], ['Tulsi Ayurveda', 'Healthcare', 'Dehradun'], ['RITC Cybersecurity', 'IT security', 'USA']].forEach((c, i) =>
-  call('create', { table: 'Clients', record: { name: c[0], industry: c[1], city: c[2], contact_name: c[3] || '', contact_phone: c[4] || '', start_date: d(-60 - i * 20), status: i === 5 ? 'Paused' : 'Active' } }));
-call('create', { table: 'Projects', record: { client_id: 'CL-002', name: 'Brajeshwar Crown', location: 'Vaishali Nagar, Jaipur' } });
-[['Designer', 'Graphic designer'], ['Editor', 'Video editor'], ['Coordinator', 'Social media coordinator']].forEach(m =>
-  call('create', { table: 'Team', record: { name: m[0], job: m[1], role: 'Contributor' } }));
-[['Graphics', 'post', 300], ['Video', 'reel', 1500], ['Shoot', 'shoot', 6000], ['Other', 'month', 18000]].forEach(r =>
-  call('create', { table: 'Cost rates', record: { service_type: r[0], unit: r[1], cost_inr: r[2], effective_from: '2026-01-01' } }));
-[['CL-001', 'Organic', 20000, 12], ['CL-001', 'Meta ads', 5000, 200], ['CL-002', 'Meta ads', 5000, 25], ['CL-003', 'Organic', 20000, 6], ['CL-004', 'Meta ads', 5000, 40], ['CL-005', 'Organic', 15000, 90]].forEach(c =>
-  call('create', { table: 'Contracts', record: { client_id: c[0], service_type: c[1], monthly_fee_inr: c[2], start_date: '2026-07-01', renewal_date: d(c[3]), included_units: c[1] === 'Organic' ? '12 posts, 4 reels' : 'Ad management' } }));
-const dl = (client, svc, title, q, due, who, status) => call('create', { table: 'Deliverables', record: { client_id: client, service_type: svc, title, quantity: q, due_date: due, assigned_to: who, status: status || 'Planned' } });
-dl('CL-001', 'Graphics', 'December carousel set', 4, d(-2), 'TM-002', 'In progress');
-dl('CL-001', 'Video', 'Site walkthrough reel', 1, d(1), 'TM-003');
-dl('CL-002', 'Meta ads', 'New lead form campaign', 1, d(3), 'TM-001');
-dl('CL-003', 'Graphics', 'Possession offer posts', 6, d(5), 'TM-002', 'Review');
-dl('CL-005', 'Video', 'Doctor explainer reel', 2, d(-1), 'TM-003');
-dl('CL-004', 'Shoot', 'Show flat shoot', 1, d(12), 'TM-001');
-dl('CL-001', 'Graphics', 'Festive posts', 8, d(-6), 'TM-002', 'Done');
-dl('CL-003', 'Video', 'Testimonial reel', 2, d(-4), 'TM-003', 'Done');
-dl('CL-005', 'Graphics', 'Monthly posts', 10, d(-8), 'TM-002', 'Done');
-call('create', { table: 'Reminders', record: { client_id: 'CL-004', text: 'Ask Swaraj for January offer details', due_date: d(0) } });
-call('create', { table: 'Invoices', record: { client_id: 'CL-001', period: t.slice(0, 7), amount_inr: 25000, issued_date: d(-10), due_date: d(-3), status: 'Sent' } });
-call('create', { table: 'Invoices', record: { client_id: 'CL-003', period: t.slice(0, 7), amount_inr: 20000, issued_date: d(-5), due_date: d(5), status: 'Sent' } });
-call('create', { table: 'Expenses', record: { client_id: 'CL-004', description: 'Drone for shoot', amount_inr: 3500, date: d(-2), paid_to: 'Vendor' } });
+const m0 = t.slice(0, 7), mStart = n => C.monthAdd_(m0, n) + '-01';
 
-['07','08','09','10','11'].forEach((mm, i) => { ['CL-001','CL-002','CL-003','CL-004','CL-005'].forEach((c, j) => { if ((i + j) % 4 !== 3) call('record_payment', { client_id: c, month: t.slice(0,4) + '-' + mm, status: 'Paid', paid_date: t.slice(0,4) + '-' + mm + '-10' }); }); });
-call('record_payment', { client_id: 'CL-002', month: t.slice(0, 7), status: 'Paid' });
+[['Riya Sharma', 'Salesperson', 'Sales'], ['Karan Mehta', 'Salesperson', 'Sales'], ['Dev', 'Service Team', 'Graphic designer'], ['Neha', 'Service Team', 'Video editor']].forEach(m =>
+  call('create', { table: 'Team', record: { name: m[0], role: m[1], job: m[2] } }));
+const keys = { admin: KEY, sales: call('create_key', { member_id: 'TM-002' }).key, service: call('create_key', { member_id: 'TM-004' }).key };
+fs.writeFileSync(__dirname + '/shots/keys.json', JSON.stringify(keys));
+
+const clients = [
+  ['Ruheen Developers', '9800000001', 'Mahendra ji', 'Jaipur', 'Real estate', 'TM-002'],
+  ['Brajeshwar Builders', '9800000002', 'Amit', 'Jaipur', 'Real estate', 'TM-002'],
+  ['Puja Prime II', '9800000003', '', 'Jaipur', 'Real estate', 'TM-003'],
+  ['Swaraj Kotputli', '9800000004', '', 'Kotputli', 'Real estate', 'TM-003'],
+  ['Tulsi Ayurveda', '9800000005', 'Dr. Rawat', 'Dehradun', 'Healthcare', 'TM-002'],
+  ['Café Mocha', '9800000006', '', 'Jaipur', 'Food', 'TM-003']];
+clients.forEach(c => call('create', { table: 'Clients', record: { name: c[0], phone: c[1], contact_name: c[2], city: c[3], industry: c[4], salesperson: c[5], start_date: mStart(-14) } }));
+
+// [client, service, contract, amount, units, unit, start offset (months), campaign, assignee]
+[['CL-001', 'Organic branding', 'Monthly', 20000, 12, 'post', -13, '', 'TM-004'],
+ ['CL-001', 'Meta ads', 'Quarterly', 30000, 0, '', -12, '', ''],
+ ['CL-001', 'Video reels', 'Monthly', 12000, 4, 'reel', -5, '', 'TM-005'],
+ ['CL-002', 'Meta ads', 'Monthly', 15000, 0, '', -11, 'Crown', ''],
+ ['CL-002', 'Model shoot', 'Six-monthly', 36000, 1, 'shoot', -6, 'Crown', 'TM-005'],
+ ['CL-003', 'Organic branding', 'Monthly', 18000, 10, 'post', -9, '', 'TM-004'],
+ ['CL-004', 'Graphics', 'Monthly', 6000, 8, 'post', -4, '', 'TM-004'],
+ ['CL-005', 'Personal branding', 'Yearly', 96000, 0, '', -3, '', ''],
+ ['CL-006', 'Graphics', 'Monthly', 5000, 6, 'post', -2, '', 'TM-004']].forEach(s =>
+  call('create', { table: 'Services', record: { client_id: s[0], service: s[1], contract_type: s[2], amount_inr: s[3], included_units: s[4] || '', unit: s[5], start_date: mStart(s[6]), campaign: s[7] } }));
+
+// Pay most past periods on time, leave a few unpaid or part paid.
+const bp = call('list', { table: 'Billing periods', limit: 5000 }).rows;
+bp.forEach((b, i) => {
+  if (b.due_date > t) return;
+  const cur = b.due_date.slice(0, 7) === m0;
+  if (cur && i % 2) return;
+  if (!cur && i % 9 === 4) return;
+  const amt = !cur && i % 11 === 3 ? Math.round(b.amount_inr / 2) : b.amount_inr;
+  call('record_payment', { billing_id: b.billing_id, amount_inr: amt, date: C.addDays_(b.due_date, 3 + (i % 5)), method: i % 3 ? 'UPI' : 'Bank' });
+});
+// Tasks: assign and deliver most of the past
+call('list', { table: 'Tasks', limit: 5000 }).rows.forEach((tk, i) => {
+  const ch = { assigned_to: /Video|Model/.test(tk.type) ? 'TM-005' : 'TM-004' };
+  if (tk.end_date < t) ch.delivered_qty = i % 7 === 2 ? Math.max(tk.package_qty - 2, 0) : tk.package_qty;
+  else ch.delivered_qty = Math.floor(tk.package_qty / 2);
+  call('update', { table: 'Tasks', id: tk.task_id, changes: ch });
+});
+call('create', { table: 'Tasks', record: { client_id: 'CL-004', type: 'Video shoot', title: 'Show flat shoot', package_qty: 1, start_date: d(-6), end_date: d(-1), assigned_to: 'TM-005' } });
+
+[['Salaries', 'Team salaries', 'Monthly', 38000, mStart(-12), 'Yes'], ['Rent', 'Office rent', 'Monthly', 12000, mStart(-12), 'Yes'], ['Software', 'Adobe Creative Cloud', 'Yearly', 54000, mStart(-8), 'Yes'],
+ ['Software', 'Canva Pro', 'Yearly', 12000, mStart(-3), 'No'], ['Freelancers', 'Reel editor (freelance)', 'Monthly', 15000, mStart(-5), 'Yes'], ['Equipment', 'Drone for shoot', 'One-time', 3500, d(-2), 'No'], ['Travel', 'Kotputli site visit', 'One-time', 2400, d(-9), 'No']].forEach(c =>
+  call('create', { table: 'Costs', record: { category: c[0], particular: c[1], billing_cycle: c[2], amount_inr: c[3], bill_date: c[4], repeat: c[5], client_id: c[1] === 'Drone for shoot' ? 'CL-004' : '' } }));
+[['Graphics', 'post', 300], ['Organic branding', 'post', 350], ['Video reels', 'reel', 1500], ['Model shoot', 'shoot', 9000]].forEach(r =>
+  call('create', { table: 'Cost rates', record: { service: r[0], unit: r[1], cost_inr: r[2], effective_from: mStart(-14) } }));
+
+call('create', { table: 'Reminders', record: { client_id: 'CL-004', text: 'Ask Swaraj for January offer details', due_date: t } });
+call('create', { table: 'Reminders', record: { client_id: 'CL-002', text: 'Share Crown shoot moodboard', due_date: d(2) } });
+
+// Salesperson requests waiting for approval
+call('create', { table: 'Clients', record: { name: 'Shree Jewellers', phone: '9800000007', city: 'Jaipur', industry: 'Retail' } }, keys.sales);
+call('update', { table: 'Services', id: 'SV-004', changes: { amount_inr: 18000 } }, keys.sales);
+call('create', { table: 'Services', record: { client_id: 'CL-005', service: 'Video shoot', amount_inr: 25000, start_date: mStart(1) } }, keys.sales);
+console.log('seeded: keys in test/shots/keys.json');
 const types = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.png': 'image/png', '.webmanifest': 'application/manifest+json' };
 http.createServer((req, res) => {
   if (req.method === 'POST' && req.url.startsWith('/api')) {

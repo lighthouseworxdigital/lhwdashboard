@@ -145,6 +145,8 @@ function ensureTabs_() {
       var sh = ss.getSheetByName(table);
       if (!sh) { sh = ss.insertSheet(table); console.log('Added tab ' + table + ' to ' + book); }
       var width = Math.max(sh.getLastColumn(), cols.length, 1);
+      // Old dropdown rules from v1 reject v2 values (a phone where status was); the data link checks values.
+      if (sh.getMaxRows() > 1) sh.getRange(2, 1, sh.getMaxRows() - 1, width).clearDataValidations();
       var head = sh.getRange(1, 1, 1, width).getDisplayValues()[0];
       while (head.length && !head[head.length - 1]) head.pop();
       if (head.join('|') === cols.join('|')) continue;
@@ -168,18 +170,30 @@ function ensureTabs_() {
   }
 }
 
-// One-off: restart client IDs at CL-001 and clear test rows left in the unused v1 tabs.
-// Run from the Apps Script editor. Refuses while any client exists, so an ID is never shared.
-function resetClientNumbering() {
-  var left = readRows_('Clients').length;
-  if (left) throw new Error('There are still ' + left + ' client(s) in the Clients tab. Delete them first; client IDs only restart when the tab is empty.');
-  props_().deleteProperty('seq_Clients');
-  var ss = SpreadsheetApp.openById(prop_('OPS_ID')), fin = SpreadsheetApp.openById(prop_('FIN_ID'));
-  [[ss, 'Deliverables'], [ss, 'Projects'], [fin, 'Contracts'], [fin, 'Invoices'], [fin, 'Expenses']].forEach(function (x) {
-    var sh = x[0].getSheetByName(x[1]);
-    if (sh && sh.getLastRow() > 1) { sh.getRange(2, 1, sh.getLastRow() - 1, sh.getLastColumn()).clearContent(); console.log('Cleared old v1 rows in ' + x[1]); }
+// One-off fresh start: clears every record (clients, services, billing, payments, tasks, reminders,
+// costs, cost rates, change requests and the unused v1 tabs) and restarts all IDs at 001.
+// Keeps Team (so access keys still work) and the Change log (the history of edits).
+// Run from the Apps Script editor. It cannot be undone, apart from the nightly backup.
+var KEEP_ON_FRESH_START = { 'Team': 1, 'Change log': 1 };
+function freshStart() {
+  withLock_(function () {
+    var books = { Operations: SpreadsheetApp.openById(prop_('OPS_ID')), Finance: SpreadsheetApp.openById(prop_('FIN_ID')) };
+    var clear = function (ss, name) {
+      var sh = ss.getSheetByName(name);
+      if (sh && sh.getLastRow() > 1) { sh.getRange(2, 1, sh.getLastRow() - 1, Math.max(sh.getLastColumn(), 1)).clearContent(); console.log('Cleared ' + name); }
+    };
+    for (var book in SCHEMA.books) for (var table in SCHEMA.books[book]) {
+      if (KEEP_ON_FRESH_START[table]) continue;
+      clear(books[book], table);
+      props_().deleteProperty('seq_' + table);
+      delete ROW_CACHE_[table];
+    }
+    ['Projects', 'Deliverables'].forEach(function (t) { clear(books.Operations, t); });
+    ['Contracts', 'Invoices', 'Expenses'].forEach(function (t) { clear(books.Finance, t); });
+    var all = props_().getProperties();
+    Object.keys(all).forEach(function (k) { if (/^opening_|^inv_seq_/.test(k)) props_().deleteProperty(k); });
   });
-  console.log('Done. The next client you add will be CL-001.');
+  console.log('Done. Everything is cleared; the next client you add will be CL-001.');
 }
 
 function makeOwnerKey() {

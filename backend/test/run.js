@@ -299,7 +299,7 @@ ok('daily job: rules, briefs and delivery alerts', () => {
   assert(!msgs.some(x => x.body.chat_id === '666' && /Fees/.test(x.body.text)), 'service team never sees fees');
 });
 
-ok('setup moves existing rows to the v2 columns; client IDs restart only when empty', () => {
+ok('setup moves existing rows to the v2 columns; fresh start clears and restarts IDs', () => {
   const { load } = require('./harness');
   const e2 = load(); const C2 = e2.ctx;
   // a v1 Clients tab with one row in the old column order
@@ -312,12 +312,25 @@ ok('setup moves existing rows to the v2 columns; client IDs restart only when em
   const rec = {}; head.forEach((h, i) => rec[h] = row[i]);
   assert.equal(rec.status, 'Active'); assert.equal(rec.phone, '+918290927072'); assert.equal(rec.city, 'Jaipur'); assert.equal(rec.start_date, '2026-12-19');
   assert.equal(head.filter(Boolean).length, 11);
-  // reset refuses while a client exists
-  assert.throws(() => C2.resetClientNumbering(), /still 1 client/);
-  e2.ops.sheets.Clients.grid.splice(1, 1); vm.runInContext('ROW_CACHE_ = {}', C2);
-  e2.props.seq_Clients = '3';
-  console.log = () => {}; C2.resetClientNumbering(); console.log = o;
-  assert(!('seq_Clients' in e2.props));
+  // fresh start clears every record and restarts IDs, keeping Team
+  e2.props.seq_Clients = '3'; e2.props.opening_SV_009 = '{}';
+  console.log = () => {}; C2.freshStart(); console.log = o;
+  assert.equal(C2.readRows_('Clients').length, 0);
+  assert(C2.readRows_('Team').length > 0);
+  assert(!('seq_Clients' in e2.props) && !('opening_SV_009' in e2.props));
+  const adm = C2.readRows_('Team').filter(m => m.role === 'Admin')[0];
+  assert.equal(C2.apiCreate_(Object.assign({}, adm), { table: 'Clients', record: { name: 'First' } }).client_id, 'CL-001');
+});
+
+ok('old v1 dropdown rules are cleared before a row is written', () => {
+  const { load } = require('./harness');
+  const e3 = load(); const C3 = e3.ctx;
+  const o = console.log; console.log = () => {}; C3.setup(); console.log = o;
+  const before = e3.ops.sheets.Clients.validated || 0;
+  assert(before > 0, 'setup clears the tab');
+  const admin = C3.readRows_('Team').filter(m => m.role === 'Admin')[0];
+  C3.apiCreate_(Object.assign({}, admin), { table: 'Clients', record: { name: 'Dropdown Test', phone: '+919999999999' } });
+  assert(e3.ops.sheets.Clients.validated > before, 'write clears its row');
 });
 
 console.log(pass + ' passed');

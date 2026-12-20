@@ -168,6 +168,8 @@ function writeRow_(table, rowNum, rec) {
   // keep IDs, dates and phones as plain text so Sheets never converts them
   var formats = spec.columns.map(function (c) { return c[1] === 'number' ? '0' : '@'; });
   range.setNumberFormats([formats]);
+  // v1 put dropdown rules on columns that v2 uses for other things; the app checks values itself
+  if (range.clearDataValidations) range.clearDataValidations();
   range.setValues([line]);
   delete ROW_CACHE_[table];
 }

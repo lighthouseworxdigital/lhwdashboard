@@ -5,7 +5,8 @@ const vm = require('vm');
 
 function makeSheet(name) {
   const grid = [];
-  return {
+  const sheetRef = {};
+  return Object.assign(sheetRef, {
     name, grid,
     getLastRow() { let n = 0; grid.forEach((r, i) => { if (r && r.some(v => v !== '' && v !== undefined)) n = i + 1; }); return n; },
     getMaxRows() { return 1000; },
@@ -18,10 +19,11 @@ function makeSheet(name) {
         setValues(v) { for (let i = 0; i < nr; i++) { grid[row - 1 + i] = grid[row - 1 + i] || []; for (let j = 0; j < nc; j++) grid[row - 1 + i][col - 1 + j] = v[i][j]; } },
         getValues() { const out = []; for (let i = 0; i < nr; i++) { const r = grid[row - 1 + i] || []; const line = []; for (let j = 0; j < nc; j++) line.push(r[col - 1 + j] === undefined ? '' : r[col - 1 + j]); out.push(line); } return out; },
         clearContent() { for (let i = 0; i < nr; i++) { const r = grid[row - 1 + i]; if (r) for (let j = 0; j < nc; j++) r[col - 1 + j] = ''; } },
+        clearDataValidations() { const s = sheetRef; s.validated = (s.validated || 0) + 1; },
         setNumberFormats() {}, setNumberFormat() {}
       };
     }
-  };
+  });
 }
 
 function makeBook(tabs, schemaBook) {

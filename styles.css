@@ -171,3 +171,86 @@ table.data tr:last-child td { border-bottom: 0; }
 .grid > *, .split > *, .card, .main { min-width: 0; }
 .card > h3 { align-items: center; min-height: 40px; }
 body { overflow-x: clip; }
+
+/* ---------- v2 screens ---------- */
+.tiles.five { grid-template-columns: repeat(2, 1fr); }
+@media (min-width: 900px) { .tiles.five { grid-template-columns: repeat(4, 1fr); } }
+@media (min-width: 1200px) { .tiles.five { grid-template-columns: repeat(5, 1fr); } }
+.tile .sub { font-size: 12px; color: var(--faint); margin-top: 2px; }
+.tile.tap { cursor: pointer; transition: border-color .12s ease; }
+.tile.tap:hover { border-color: var(--accent); }
+.filters input[type=search] { flex: 1 1 180px; min-width: 140px; }
+.filters select.on { border-color: var(--accent); background: rgba(232, 163, 61, .1); font-weight: 600; }
+.filters .clear { color: var(--bad); }
+.summary-line { margin: 2px 0 12px; color: var(--muted); }
+.summary-line strong { color: var(--text); }
+.tag { display: inline-block; padding: 2px 8px; border-radius: 6px; background: var(--surface-2); color: var(--muted); font-size: 12px; font-weight: 600; margin-left: 6px; }
+.cc-tags .tag { margin: 0 6px 0 0; }
+.good { color: var(--good); } .bad { color: var(--bad); }
+
+.client-grid { display: grid; gap: 12px; grid-template-columns: 1fr; }
+@media (min-width: 640px) { .client-grid { grid-template-columns: 1fr 1fr; } }
+@media (min-width: 1150px) { .client-grid { grid-template-columns: repeat(3, 1fr); } }
+.client-card { text-align: left; background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); box-shadow: var(--shadow); padding: 14px 16px; cursor: pointer; display: flex; flex-direction: column; gap: 6px; min-width: 0; transition: border-color .12s ease, transform .12s ease; }
+.client-card:hover { border-color: var(--accent); }
+.client-card:active { transform: scale(.99); }
+.cc-top { display: flex; justify-content: space-between; gap: 10px; align-items: flex-start; }
+.cc-name { font-weight: 700; font-size: 16px; }
+.cc-meta { color: var(--muted); font-size: 13px; }
+.cc-fee { font-size: 20px; font-weight: 700; }
+.cc-fee .muted { font-size: 13px; font-weight: 500; }
+.cc-foot { display: flex; gap: 12px; flex-wrap: wrap; font-size: 13px; color: var(--muted); border-top: 1px solid var(--line); padding-top: 8px; margin-top: 4px; }
+.empty-state { padding: 22px; text-align: center; color: var(--muted); }
+.empty-state p { margin: 6px 0 14px; }
+
+.chart { padding: 4px 12px 12px; }
+.chart svg { width: 100%; height: auto; display: block; }
+.legend { display: flex; gap: 16px; flex-wrap: wrap; font-size: 12px; color: var(--muted); padding: 4px 4px 0 46px; }
+.legend i { display: inline-block; width: 11px; height: 11px; border-radius: 3px; margin-right: 6px; vertical-align: -1px; }
+.chart-note { font-size: 12px; padding: 6px 4px 0 46px; }
+.bar-slot:hover rect:first-child { fill: var(--surface-2); }
+
+.cal-grid { display: grid; gap: 10px; grid-template-columns: repeat(2, 1fr); margin: 14px 0; }
+@media (min-width: 700px) { .cal-grid { grid-template-columns: repeat(4, 1fr); } }
+@media (min-width: 1200px) { .cal-grid { grid-template-columns: repeat(6, 1fr); } }
+.cal-month { text-align: left; background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px; cursor: pointer; display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.cal-month.on { border-color: var(--accent); box-shadow: 0 0 0 2px rgba(232, 163, 61, .35); }
+.cal-month.now .cm-name { color: var(--text); }
+.cm-name { font-weight: 700; font-size: 13px; color: var(--muted); display: flex; justify-content: space-between; align-items: center; }
+.cm-amt { font-weight: 700; }
+.cm-amt .muted { font-weight: 500; font-size: 12px; }
+.cm-track { height: 6px; border-radius: 3px; background: var(--surface-2); overflow: hidden; }
+.cm-fill { height: 100%; background: var(--good); border-radius: 3px; }
+.cm-foot { display: flex; justify-content: space-between; gap: 6px; font-size: 12px; flex-wrap: wrap; }
+.row-actions { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; justify-content: flex-end; }
+.tap-text { cursor: pointer; }
+.tap-text:hover { text-decoration: underline; }
+@media (max-width: 600px) { .row:has(.row-actions) { flex-wrap: wrap; } .row:has(.row-actions) .end { width: 100%; justify-content: flex-start; } }
+
+.highlights { display: grid; gap: 10px; grid-template-columns: 1fr 1fr; margin-bottom: 14px; }
+@media (min-width: 1000px) { .highlights { grid-template-columns: repeat(4, 1fr); } }
+.highlight { text-align: left; background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); padding: 12px 14px; cursor: pointer; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.highlight:disabled { cursor: default; opacity: .7; }
+.highlight .k { font-size: 12px; color: var(--muted); font-weight: 600; text-transform: uppercase; letter-spacing: .05em; }
+.hl-name { font-weight: 700; font-size: 16px; margin-top: 4px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.hl-val { font-size: 20px; font-weight: 700; color: var(--good); }
+.highlight .muted { font-size: 12px; }
+
+.hbars { list-style: none; margin: 0; padding: 4px 16px 14px; display: grid; gap: 10px; }
+.hb-top { display: flex; justify-content: space-between; gap: 10px; font-size: 14px; margin-bottom: 4px; }
+.hb-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.hb-track { height: 8px; background: var(--surface-2); border-radius: 4px; overflow: hidden; }
+.hb-fill { height: 100%; border-radius: 4px; }
+
+.form-step { margin: 18px 0 2px; font-weight: 700; font-size: 14px; }
+.form-step:first-child { margin-top: 4px; }
+.two-col { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.two-col .field { margin: 8px 0; }
+.seg.year button { min-width: 36px; }
+.icon-btn.on { border-color: var(--accent); }
+@media (max-width: 600px) {
+  #top { flex-wrap: wrap; row-gap: 8px; }
+  #top-actions { flex-wrap: wrap; gap: 6px; }
+  #top-actions .icon-btn { width: 40px; height: 40px; }
+  .seg.year button { padding: 7px 9px; }
+}

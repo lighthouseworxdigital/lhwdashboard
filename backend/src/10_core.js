@@ -1,0 +1,179 @@
+/**
+ * Lighthouseworx Dashboard - data link (API), Telegram bot and timed jobs.
+ * One Apps Script project. Paste this whole file into Code.gs.
+ *
+ * Settings live in Project Settings > Script Properties:
+ *   OPS_ID, FIN_ID, BACKUP_FOLDER_ID   (filled by setup())
+ *   TELEGRAM_TOKEN                     (from @BotFather)
+ *   ANTHROPIC_API_KEY                  (from console.anthropic.com)
+ *   CLAUDE_MODEL                       (optional, default below)
+ *   APP_URL                            (the frontend address, for links)
+ * Never put keys in the sheets or in this code.
+ */
+
+// Run this first: pick "setup" in the toolbar dropdown and click Run.
+function setup() { setup_(); }
+
+var TZ = 'Asia/Kolkata';
+var DEFAULT_MODEL = 'claude-sonnet-5-5';
+var DEFAULT_IDS = {
+  OPS_ID: '132FABnpWkeeNpBw1iKZ3GIFXw2wEk0Uprf-tH3f53B0',
+  FIN_ID: '1GA0Pr3swgpMlVnFLUOxtWpR3i1QQrKp7GK455dYqy0s',
+  BACKUP_FOLDER_ID: '1F2pp__pqsULJPlsVftRW476kkL8y4hgF'
+};
+
+var ROLE_RANK = { Viewer: 1, Contributor: 2, Admin: 3, Owner: 4 };
+
+/* ---------- small helpers ---------- */
+
+function props_() { return PropertiesService.getScriptProperties(); }
+function prop_(k) { return props_().getProperty(k) || DEFAULT_IDS[k] || ''; }
+function today_() { return Utilities.formatDate(new Date(), TZ, 'yyyy-MM-dd'); }
+function nowIso_() { return Utilities.formatDate(new Date(), TZ, "yyyy-MM-dd'T'HH:mm:ssXXX"); }
+function addDays_(iso, n) {
+  var d = new Date(iso + 'T12:00:00+05:30');
+  d.setDate(d.getDate() + n);
+  return Utilities.formatDate(d, TZ, 'yyyy-MM-dd');
+}
+function daysBetween_(a, b) { // b - a in days
+  return Math.round((new Date(b + 'T12:00:00+05:30') - new Date(a + 'T12:00:00+05:30')) / 864e5);
+}
+function sha256_(s) {
+  var bytes = Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, s, Utilities.Charset.UTF_8);
+  return bytes.map(function (b) { return ('0' + (b & 0xff).toString(16)).slice(-2); }).join('');
+}
+function fail_(code, message) { var e = new Error(message); e.code = code; throw e; }
+function inr_(n) { return '\u20b9' + Number(n || 0).toLocaleString('en-IN'); }
+
+/* ---------- schema ---------- */
+
+function tableSpec_(table) {
+  var books = SCHEMA.books;
+  for (var book in books) {
+    if (books[book][table]) return { book: book, table: table, spec: books[book][table] };
+  }
+  fail_('unknown_table', 'No table called "' + table + '". Tables: ' + allTables_().join(', '));
+}
+function allTables_() {
+  var out = [];
+  for (var book in SCHEMA.books) for (var t in SCHEMA.books[book]) out.push(t);
+  return out;
+}
+function isFinance_(table) { return tableSpec_(table).book === 'Finance'; }
+
+var BOOK_CACHE_ = {}, ROW_CACHE_ = {};
+function sheet_(table) {
+  var ts = tableSpec_(table);
+  var id = ts.book === 'Finance' ? prop_('FIN_ID') : prop_('OPS_ID');
+  if (!BOOK_CACHE_[id]) BOOK_CACHE_[id] = SpreadsheetApp.openById(id);
+  var sh = BOOK_CACHE_[id].getSheetByName(table);
+  if (!sh) fail_('missing_tab', 'Tab "' + table + '" is missing from the ' + ts.book + ' sheet');
+  return sh;
+}
+
+/* ---------- rows ---------- */
+
+// Reads a tab as an array of objects keyed by column name. Values come back as shown text.
+function readRows_(table) {
+  if (ROW_CACHE_[table]) return ROW_CACHE_[table].map(function (r) { var o = {}; for (var k in r) o[k] = r[k]; return o; });
+  var ts = tableSpec_(table);
+  var sh = sheet_(table);
+  var last = sh.getLastRow();
+  var cols = ts.spec.columns;
+  if (last < 2) return [];
+  var vals = sh.getRange(2, 1, last - 1, cols.length).getDisplayValues();
+  var rows = [];
+  for (var i = 0; i < vals.length; i++) {
+    if (!vals[i][0]) continue;
+    var r = { _row: i + 2 };
+    for (var c = 0; c < cols.length; c++) {
+      var v = vals[i][c];
+      if (cols[c][1] === 'number') v = v === '' ? null : Number(String(v).replace(/[^0-9.\-]/g, ''));
+      r[cols[c][0]] = v;
+    }
+    rows.push(r);
+  }
+  ROW_CACHE_[table] = rows;
+  return readRows_(table);
+}
+
+function clean_(r) {
+  var o = {};
+  for (var k in r) if (k.charAt(0) !== '_') o[k] = r[k];
+  return o;
+}
+
+function nextId_(table, rows) {
+  var spec = tableSpec_(table).spec;
+  var max = 0;
+  rows.forEach(function (r) {
+    var n = parseInt(String(r[spec.id]).replace(spec.prefix, ''), 10);
+    if (n > max) max = n;
+  });
+  // never hand out an ID again, even if its row was deleted
+  var seen = Number(props_().getProperty('seq_' + table) || 0);
+  if (seen > max) max = seen;
+  var s = String(max + 1);
+  while (s.length < spec.pad) s = '0' + s;
+  return spec.prefix + s;
+}
+
+// Checks one value against its column type. Returns the cleaned value.
+function checkValue_(table, col, value) {
+  var typ = col[1], name = col[0];
+  if (value === null || value === undefined || value === '') return '';
+  if (typ === 'number') {
+    var n = Number(String(value).replace(/[,\u20b9\s]/g, ''));
+    if (isNaN(n)) fail_('bad_value', name + ' must be a number, got "' + value + '"');
+    return n;
+  }
+  value = String(value).trim();
+  if (typ === 'date' && !/^\d{4}-\d{2}-\d{2}$/.test(value)) fail_('bad_value', name + ' must be a date like 2026-12-20, got "' + value + '"');
+  if (typ.indexOf('list:') === 0) {
+    var allowed = SCHEMA.lists[typ.slice(5)];
+    var hit = allowed.filter(function (a) { return a.toLowerCase() === value.toLowerCase(); })[0];
+    if (!hit) fail_('bad_value', name + ' must be one of: ' + allowed.join(', ') + '. Got "' + value + '"');
+    return hit;
+  }
+  if (name === 'period' && !/^\d{4}-\d{2}$/.test(value)) fail_('bad_value', 'period must look like 2026-12');
+  return value;
+}
+
+function checkRefs_(table, rec) {
+  var spec = tableSpec_(table).spec;
+  spec.columns.forEach(function (col) {
+    if (col[1].indexOf('ref:') !== 0 || !rec[col[0]]) return;
+    var target = col[1].slice(4);
+    var tspec = tableSpec_(target).spec;
+    var found = readRows_(target).some(function (r) { return r[tspec.id] === rec[col[0]]; });
+    if (!found) fail_('bad_ref', col[0] + ' "' + rec[col[0]] + '" does not exist in ' + target);
+  });
+}
+
+function writeRow_(table, rowNum, rec) {
+  var spec = tableSpec_(table).spec;
+  var sh = sheet_(table);
+  var line = spec.columns.map(function (c) { return rec[c[0]] === undefined || rec[c[0]] === null ? '' : rec[c[0]]; });
+  var range = sh.getRange(rowNum, 1, 1, line.length);
+  // keep IDs, dates and phones as plain text so Sheets never converts them
+  var formats = spec.columns.map(function (c) { return c[1] === 'number' ? '0' : '@'; });
+  range.setNumberFormats([formats]);
+  range.setValues([line]);
+  delete ROW_CACHE_[table];
+}
+
+/* ---------- change log ---------- */
+
+function log_(actor, channel, action, table, id, before, after) {
+  var sh = sheet_('Change log');
+  var n = Math.max(sh.getLastRow(), 1);
+  var logId = 'LG-' + ('00000' + n).slice(-6);
+  // the Change log sits in the team-visible Operations sheet, so money records are logged without their values
+  var hide = isFinance_(table);
+  var line = [logId, nowIso_(), actor.member_id || '', channel || 'API', action, table, id,
+    before ? (hide ? '(private)' : JSON.stringify(before)) : '', after ? (hide ? '(private)' : JSON.stringify(after)) : ''];
+  var r = sh.getRange(n + 1, 1, 1, line.length);
+  r.setNumberFormat('@');
+  r.setValues([line]);
+  delete ROW_CACHE_['Change log'];
+}

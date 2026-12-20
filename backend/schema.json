@@ -1,0 +1,150 @@
+{
+  "lists": {
+    "client_status": ["Lead", "Active", "Paused", "Ended"],
+    "project_status": ["Active", "Paused", "Ended"],
+    "service_type": ["Meta ads", "Graphics", "Video", "Shoot", "Organic", "Personal branding", "Leads management", "Other"],
+    "deliverable_status": ["Planned", "In progress", "Review", "Done", "Delayed", "Archived"],
+    "member_kind": ["Person", "Agent"],
+    "role": ["Owner", "Admin", "Contributor", "Viewer"],
+    "yes_no": ["Yes", "No"],
+    "reminder_status": ["Open", "Done", "Snoozed", "Archived"],
+    "contract_status": ["Active", "Paused", "Ended"],
+    "billing_cycle": ["Monthly", "Quarterly", "One-off"],
+    "invoice_status": ["Draft", "Sent", "Paid", "Overdue", "Cancelled"],
+    "unit": ["post", "video", "reel", "shoot", "month", "hour", "item"]
+  },
+  "books": {
+    "Operations": {
+      "Clients": {
+        "id": "client_id", "prefix": "CL-", "pad": 3,
+        "columns": [
+          ["client_id", "id", "Unique ID, e.g. CL-001"],
+          ["name", "text", "Client or brand name"],
+          ["status", "list:client_status", "Lead, Active, Paused or Ended"],
+          ["industry", "text", "e.g. Real estate, Healthcare"],
+          ["city", "text", "City"],
+          ["contact_name", "text", "Main contact person"],
+          ["contact_phone", "text", "Phone, as text"],
+          ["start_date", "date", "First day of work, YYYY-MM-DD"],
+          ["notes", "text", "Anything else"]
+        ]
+      },
+      "Projects": {
+        "id": "project_id", "prefix": "PR-", "pad": 3,
+        "columns": [
+          ["project_id", "id", "Unique ID, e.g. PR-001"],
+          ["client_id", "ref:Clients", "Client this project belongs to"],
+          ["name", "text", "Project or brand name, e.g. Brajeshwar Crown"],
+          ["location", "text", "Area and city"],
+          ["status", "list:project_status", "Active, Paused or Ended"]
+        ]
+      },
+      "Deliverables": {
+        "id": "deliverable_id", "prefix": "DL-", "pad": 4,
+        "columns": [
+          ["deliverable_id", "id", "Unique ID, e.g. DL-0001"],
+          ["client_id", "ref:Clients", "Client"],
+          ["project_id", "ref:Projects", "Project, optional"],
+          ["service_type", "list:service_type", "Service this belongs to"],
+          ["title", "text", "What it is, e.g. Diwali offer reel"],
+          ["quantity", "number", "How many units, usually 1"],
+          ["due_date", "date", "YYYY-MM-DD"],
+          ["assigned_to", "ref:Team", "Team member ID, e.g. TM-002"],
+          ["status", "list:deliverable_status", "Planned, In progress, Review, Done, Delayed, Archived"],
+          ["done_date", "date", "YYYY-MM-DD, filled when Done"],
+          ["link", "text", "Link to the file or post"]
+        ]
+      },
+      "Team": {
+        "id": "member_id", "prefix": "TM-", "pad": 3,
+        "columns": [
+          ["member_id", "id", "Unique ID, e.g. TM-001"],
+          ["name", "text", "Name"],
+          ["role", "list:role", "Owner, Admin, Contributor or Viewer"],
+          ["job", "text", "e.g. Graphic designer, Video editor"],
+          ["kind", "list:member_kind", "Person or Agent"],
+          ["telegram_id", "text", "Numeric Telegram user ID, as text"],
+          ["email", "text", "Email"],
+          ["active", "list:yes_no", "Yes or No"]
+        ]
+      },
+      "Reminders": {
+        "id": "reminder_id", "prefix": "RM-", "pad": 4,
+        "columns": [
+          ["reminder_id", "id", "Unique ID, e.g. RM-0001"],
+          ["client_id", "ref:Clients", "Client, optional"],
+          ["text", "text", "What to be reminded about"],
+          ["due_date", "date", "YYYY-MM-DD"],
+          ["owner", "ref:Team", "Who gets reminded"],
+          ["status", "list:reminder_status", "Open, Done, Snoozed, Archived"]
+        ]
+      },
+      "Change log": {
+        "id": "log_id", "prefix": "LG-", "pad": 6, "system": true,
+        "columns": [
+          ["log_id", "id", "Written by the data link"],
+          ["timestamp", "text", "ISO time"],
+          ["actor_id", "text", "Team member ID"],
+          ["channel", "text", "App, Telegram, API or Claude"],
+          ["action", "text", "create, update or archive"],
+          ["table", "text", "Tab name"],
+          ["record_id", "text", "Changed record"],
+          ["before", "text", "JSON before"],
+          ["after", "text", "JSON after"]
+        ]
+      }
+    },
+    "Finance": {
+      "Contracts": {
+        "id": "contract_id", "prefix": "CT-", "pad": 3,
+        "columns": [
+          ["contract_id", "id", "Unique ID, e.g. CT-001"],
+          ["client_id", "ref:Clients", "Client ID from the Operations sheet"],
+          ["service_type", "list:service_type", "Service"],
+          ["monthly_fee_inr", "number", "Fee per month in rupees, no commas"],
+          ["billing_cycle", "list:billing_cycle", "Monthly, Quarterly or One-off"],
+          ["start_date", "date", "YYYY-MM-DD"],
+          ["renewal_date", "date", "YYYY-MM-DD"],
+          ["included_units", "text", "What the fee covers, e.g. 12 posts, 4 reels"],
+          ["status", "list:contract_status", "Active, Paused or Ended"]
+        ]
+      },
+      "Invoices": {
+        "id": "invoice_id", "prefix": "INV-", "pad": 4,
+        "columns": [
+          ["invoice_id", "id", "Unique ID, e.g. INV-0001"],
+          ["client_id", "ref:Clients", "Client"],
+          ["period", "text", "Month billed, YYYY-MM"],
+          ["amount_inr", "number", "Rupees, no commas"],
+          ["issued_date", "date", "YYYY-MM-DD"],
+          ["due_date", "date", "YYYY-MM-DD"],
+          ["status", "list:invoice_status", "Draft, Sent, Paid, Overdue, Cancelled"],
+          ["paid_date", "date", "YYYY-MM-DD"]
+        ]
+      },
+      "Cost rates": {
+        "id": "rate_id", "prefix": "RT-", "pad": 3,
+        "columns": [
+          ["rate_id", "id", "Unique ID, e.g. RT-001"],
+          ["service_type", "list:service_type", "Service"],
+          ["unit", "list:unit", "post, video, reel, shoot, month, hour, item"],
+          ["cost_inr", "number", "What one unit costs you, rupees"],
+          ["paid_to", "ref:Team", "Team member ID, optional"],
+          ["effective_from", "date", "YYYY-MM-DD"]
+        ]
+      },
+      "Expenses": {
+        "id": "expense_id", "prefix": "EX-", "pad": 4,
+        "columns": [
+          ["expense_id", "id", "Unique ID, e.g. EX-0001"],
+          ["client_id", "ref:Clients", "Client, optional"],
+          ["deliverable_id", "ref:Deliverables", "Deliverable, optional"],
+          ["description", "text", "What it was"],
+          ["amount_inr", "number", "Rupees"],
+          ["date", "date", "YYYY-MM-DD"],
+          ["paid_to", "text", "Person or vendor"]
+        ]
+      }
+    }
+  }
+}

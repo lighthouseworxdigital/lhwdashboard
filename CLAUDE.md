@@ -16,6 +16,13 @@ Client dashboard for Lighthouseworx Digital (owner: Anurag). Tracks clients, tas
 - Roles: Owner > Admin > Contributor > Viewer. Contributors edit only their own deliverables/reminders and never see money. Only Owner/Admin can delete, and only Deliverables/Reminders.
 - No secrets in this repo (it is public). Keys live in Apps Script Script Properties.
 
+## Status at handover (20 Dec 2026)
+
+- Done: both sheets created; data link deployed by Anurag (URL in `config.js`); app pushed to this repo; 14 backend tests passing.
+- Check first: GitHub Pages is on (Settings > Pages > main, root) and the app opens at https://lighthouseworxdigital.github.io/lhwdashboard/; the latest `backend/Code.gs` is deployed as a new version; Script Properties hold `WEBAPP_URL` and `APP_URL`.
+- Not done yet: Telegram bot (SETUP.md Part 3: BotFather token, Anthropic key, run `connectTelegram`, send `/link <code>`); real client data, cost rates and team roles (sheets are empty); `clasp` setup so backend changes deploy without copy-paste.
+- Never tested against the live Google account from the build environment (its network blocked script.google.com): test live calls first and fix what breaks.
+
 ## Working on it
 
 - Tests: `cd backend && python3 build_gs.py && node test/run.js` (mocks Apps Script services and the sheets).

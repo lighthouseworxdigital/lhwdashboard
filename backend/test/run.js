@@ -459,4 +459,60 @@ ok('contracts: edit a period, shift, decline, end, restart', () => {
   assert.equal(must(go('start', {}, sk)).clients.length, 2);
 });
 
+ok('meetings: telecaller books, salesperson runs them, closing makes the client', () => {
+  const e = load(), X = e.ctx, o = console.log; e.props.TELEGRAM_TOKEN = 't';
+  delete e.ops.sheets.Meetings; // the live sheet has no such tab yet
+  let k; console.log = x => { if (/OWNER ACCESS KEY/.test(x)) k = x.split(': ').pop(); }; X.setup(); console.log = o;
+  delete e.ops.sheets.Meetings; vm.runInContext('SHEET_CACHE_ = {}; ROW_CACHE_ = {}', X);
+  const go = (a, p, key = k) => out(X.doPost({ postData: { contents: JSON.stringify({ key, action: a, params: p, channel: 'App' }) }, parameter: {} }));
+  [['Riya', 'Salesperson'], ['Pooja', 'Telecaller'], ['Dev', 'Service Team'], ['Karan', 'Salesperson']].forEach(x => must(go('create', { table: 'Team', record: { name: x[0], role: x[1], telegram_id: x[0] === 'Riya' ? '55' : '' } })));
+  const key = id => must(go('create_key', { member_id: id })).key, sk = key('TM-002'), tk = key('TM-003'), vk = key('TM-004'), s2 = key('TM-005');
+  must(go('create', { table: 'Clients', record: { name: 'Secret Client', salesperson: 'TM-002' } }));
+
+  // reading before the tab exists makes nothing; the first booking makes it with its headings
+  assert.equal(must(go('meetings', {}, tk)).rows.length, 0); assert(!e.ops.sheets.Meetings);
+  const D1 = X.addDays_(t, 1), book = (rec, key = tk) => go('create', { table: 'Meetings', record: Object.assign({ name: 'Pink City', phone: '98', date: D1, time: '11:00', salesperson: 'TM-002' }, rec) }, key);
+  assert.equal(book({ status: 'Closed' }).error, 'bad_value');
+  const a = must(book({ status: 'Follow-up', outcome: 'x', client_id: 'CL-001' }));
+  assert.equal(e.ops.sheets.Meetings.grid[0][0], 'meeting_id');
+  const raw = id => X.clean_(X.findRow_('Meetings', id));
+  assert.equal(raw(a.meeting_id).status, 'Scheduled'); assert.equal(raw(a.meeting_id).client_id, ''); assert.equal(raw(a.meeting_id).scheduled_by, 'TM-003');
+  assert(e.sent.some(m => /New meeting: Pink City/.test(m.body.text)));
+
+  // clashes, bad input, past times
+  assert.equal(book({ time: '11:30' }).error, 'busy_slot'); assert.equal(book({ time: '11:30', status: 'Follow-up' }).error, 'busy_slot'); must(book({ time: '12:00', name: 'Back to back' })); must(book({ time: '11:30', salesperson: 'TM-001', name: 'Boss' }));
+  assert.equal(book({ time: '25:00' }).error, 'bad_value'); assert.equal(must(book({ time: '9:30', name: 'Early', duration_min: 30 })).time, '09:30');
+  assert.equal(book({ date: X.addDays_(t, -1) }).error, 'bad_value'); assert.equal(book({ time: '20:00', salesperson: 'TM-004' }).error, 'bad_value'); assert.equal(book({ time: '20:00', salesperson: '' }).error, 'bad_value');
+
+  // the telecaller sees the whole calendar and nothing else
+  const st = must(go('start', {}, tk)); assert.equal(st.clients.length, 0); assert.deepEqual(Object.keys(st.meta.tables).sort(), ['Meetings', 'Team']);
+  ['dashboard', 'clients', 'client', 'fees', 'tasks', 'costs', 'calendar', 'summary', 'approvals', 'decide', 'update', 'archive', 'delete', 'deliver', 'close_meeting', 'log', 'record_payment', 'invoice', 'create_key', 'edit_period'].forEach(x =>
+    assert.equal(go(x, { table: 'Meetings', id: a.meeting_id, meeting_id: a.meeting_id, client_id: 'CL-001', changes: { status: 'Cancelled' } }, tk).error, 'forbidden', x));
+  ['Clients', 'Tasks', 'Reminders', 'Services', 'Payments', 'Change log'].forEach(x => { assert.equal(go('list', { table: x }, tk).error, 'forbidden', x); assert.equal(go('create', { table: x, record: { name: 'x', text: 'x', client_id: 'CL-001' } }, tk).error, 'forbidden', x); });
+  assert.equal(go('create', { table: 'Team', record: { name: 'x' } }, tk).error, 'forbidden');
+  const tactor = X.actorFromKey_(tk); assert.throws(() => X.runTool_(tactor, 'today_summary', {})); assert.throws(() => X.runTool_(tactor, 'update_record', { table: 'Meetings', id: a.meeting_id, changes: { notes: 'x' } }));
+  const month = must(go('meetings', { month: D1.slice(0, 7) }, tk)); assert.equal(month.rows.length, 4); assert(!('outcome' in month.rows[0]) && !('client_id' in month.rows[0]));
+  assert.equal(new Date(month.from + 'T00:00:00Z').getUTCDay(), 1);
+  assert.equal(go('meetings', {}, vk).error, 'forbidden'); assert.equal(go('list', { table: 'Meetings' }, vk).error, 'forbidden');
+
+  // a salesperson works on their own meetings, without approval
+  assert.equal(must(go('meetings', { month: D1.slice(0, 7) }, sk)).rows.length, 3); assert.equal(must(go('meetings', { month: D1.slice(0, 7) }, s2)).rows.length, 0);
+  const upd = (ch, key = sk, id = a.meeting_id) => go('update', { table: 'Meetings', id, changes: ch }, key);
+  assert.equal(upd({ notes: 'x' }, s2).error, 'not_found'); assert.equal(upd({ salesperson: 'TM-005' }).error, 'forbidden'); assert.equal(book({ time: '20:00', salesperson: 'TM-005' }, sk).error, 'forbidden');
+  assert.equal(upd({ time: '12:30' }).error, 'busy_slot'); must(upd({ time: '14:00' })); must(upd({ status: 'No-show' })); must(upd({ status: 'Scheduled' }));
+  assert.equal(upd({ status: 'Closed' }).error, 'bad_value'); assert.equal(upd({ status: 'Closed' }, k).error, 'bad_value');
+
+  // closing: the salesperson's client waits for approval; rejecting it reopens the meeting
+  assert.equal(go('close_meeting', { meeting_id: a.meeting_id }, s2).error, 'not_found');
+  const c1 = must(go('close_meeting', { meeting_id: a.meeting_id, record: { industry: 'Healthcare' }, outcome: 'Yes' }, sk));
+  assert(c1.pending_approval && c1.name === 'Pink City' && c1.phone === '98'); assert.equal(raw(a.meeting_id).status, 'Closed'); assert.equal(raw(a.meeting_id).client_id, c1.client_id);
+  assert.equal(go('close_meeting', { meeting_id: a.meeting_id }, sk).error, 'already_closed'); assert.equal(upd({ status: 'Cancelled' }).error, 'bad_value'); assert.equal(go('archive', { table: 'Meetings', id: a.meeting_id }).error, 'bad_value');
+  must(go('decide', { cr_id: c1.cr_id, approve: false })); assert.equal(raw(a.meeting_id).status, 'Scheduled'); assert.equal(raw(a.meeting_id).client_id, '');
+  // an Admin's is live at once; deleting that client reopens the meeting too
+  const c2 = must(go('close_meeting', { meeting_id: a.meeting_id })); assert.equal(c2.approval, 'Approved'); assert.equal(c2.salesperson, 'TM-002');
+  assert(must(go('clients', {})).rows.some(x => x.client_id === c2.client_id));
+  must(go('delete', { table: 'Clients', id: c2.client_id })); assert.equal(raw(a.meeting_id).status, 'Scheduled');
+  must(go('archive', { table: 'Meetings', id: a.meeting_id })); assert.equal(raw(a.meeting_id).status, 'Cancelled');
+});
+
 console.log(pass + ' passed');

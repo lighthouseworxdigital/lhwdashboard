@@ -43,7 +43,7 @@ function apiMeta_(actor) {
 
 // Everything the app needs to open, in one call.
 function apiStart_(actor) {
-  return { me: actor, meta: apiMeta_(actor), clients: apiList_(actor, { table: 'Clients', limit: 2000 }).rows, team: apiList_(actor, { table: 'Team' }).rows };
+  return { me: actor, meta: apiMeta_(actor), clients: canRead_(actor, 'Clients') ? apiList_(actor, { table: 'Clients', limit: 2000 }).rows : [], team: apiList_(actor, { table: 'Team' }).rows };
 }
 
 var ACTIONS = {
@@ -55,6 +55,7 @@ var ACTIONS = {
   tasks: apiTasks_, deliver: apiDeliver_, costs: apiCosts_, calendar: apiCalendar_, summary: apiSummary_,
   edit_period: contractAction_('edit_period'), decline_period: contractAction_('decline_period'),
   end_service: contractAction_('end_service'), restart_service: contractAction_('restart_service'),
+  meetings: apiMeetings_, close_meeting: apiCloseMeeting_,
   approvals: apiApprovals_, decide: apiDecide_,
   invoice: function (a, p) { return apiInvoice_(a, p); },
   run_rules: function (a) { needAdmin_(a); return withLock_(function () { var r = runRules_(); return { created: r.created, turned_overdue: r.turned_overdue.length }; }); },
@@ -84,6 +85,7 @@ function runAction_(key, action, params, channel) {
     var actor = actorFromKey_(key);
     var fn = ACTIONS[action];
     if (!fn) fail_('unknown_action', 'Unknown action "' + action + '". Actions: ' + Object.keys(ACTIONS).join(', '));
+    if (isTele_(actor) && !TELE_ACTIONS[action]) fail_('forbidden', 'A Telecaller can only book meetings and see the meeting calendar');
     params._channel = ['App', 'API', 'Claude', 'Agent'].indexOf(channel) >= 0 ? channel : 'API';
     return { ok: true, data: fn(actor, params) };
   } catch (err) {

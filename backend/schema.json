@@ -1,6 +1,6 @@
 {
   "lists": {
-    "role": ["Admin", "Salesperson", "Service Team"],
+    "role": ["Admin", "Salesperson", "Telecaller", "Service Team"],
     "member_kind": ["Person", "Agent"],
     "yes_no": ["Yes", "No"],
     "client_status": ["Active", "Paused", "Ended"],
@@ -15,6 +15,8 @@
     "cost_cycle": ["Monthly", "Yearly", "One-time"],
     "cost_category": ["Salaries", "Freelancers", "Software", "Rent", "Ads", "Equipment", "Travel", "Other"],
     "reminder_status": ["Open", "Done", "Snoozed", "Archived"],
+    "meeting_mode": ["In person", "Video call", "Phone call"],
+    "meeting_status": ["Scheduled", "Closed", "Follow-up", "Not interested", "No-show", "Cancelled"],
     "cr_action": ["Create", "Update"],
     "cr_status": ["Pending", "Approved", "Rejected"]
   },
@@ -65,12 +67,34 @@
           ["status", "list:reminder_status", "Open, Done, Snoozed or Archived"]
         ]
       },
+      "Meetings": {
+        "id": "meeting_id", "prefix": "MT-", "pad": 4, "auto": true,
+        "columns": [
+          ["meeting_id", "id", "Unique ID, e.g. MT-0001"],
+          ["name", "text", "Business or person to meet"],
+          ["contact_name", "text", "Contact person"],
+          ["phone", "text", "Phone number, as text"],
+          ["city", "text", "City"],
+          ["interest", "text", "What they want, e.g. Meta ads"],
+          ["date", "date", "Meeting date, YYYY-MM-DD"],
+          ["time", "time", "Start time, HH:MM (24-hour)"],
+          ["duration_min", "number", "Length in minutes"],
+          ["mode", "list:meeting_mode", "In person, Video call or Phone call"],
+          ["place", "text", "Address or meeting link"],
+          ["salesperson", "ref:Team", "Who takes the meeting"],
+          ["scheduled_by", "ref:Team", "Who booked it"],
+          ["status", "list:meeting_status", "Scheduled, Closed (became a client), Follow-up, Not interested, No-show or Cancelled"],
+          ["notes", "text", "Notes for the meeting"],
+          ["outcome", "text", "What came out of it"],
+          ["client_id", "ref:Clients", "Client it became, once closed"]
+        ]
+      },
       "Team": {
         "id": "member_id", "prefix": "TM-", "pad": 3,
         "columns": [
           ["member_id", "id", "Unique ID, e.g. TM-001"],
           ["name", "text", "Name"],
-          ["role", "list:role", "Admin, Salesperson or Service Team"],
+          ["role", "list:role", "Admin, Salesperson, Telecaller or Service Team"],
           ["job", "text", "e.g. Graphic designer"],
           ["kind", "list:member_kind", "Person or Agent"],
           ["telegram_id", "text", "Telegram user ID for the bot"],

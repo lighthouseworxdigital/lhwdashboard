@@ -10,6 +10,7 @@ function memberById_(id) {
 function normRole_(r) {
   if (r === 'Owner' || r === 'Admin') return ROLES.ADMIN;
   if (r === 'Salesperson') return ROLES.SALES;
+  if (r === 'Telecaller') return ROLES.TELE;
   return ROLES.SERVICE;
 }
 
@@ -31,6 +32,7 @@ function actorFromKey_(key) {
 
 function isAdmin_(a) { return a.role === ROLES.ADMIN; }
 function isSales_(a) { return a.role === ROLES.SALES; }
+function isTele_(a) { return a.role === ROLES.TELE; }
 function isService_(a) { return a.role === ROLES.SERVICE; }
 function seesMoney_(a) { return isAdmin_(a) || isSales_(a); }
 
@@ -53,9 +55,10 @@ function ownsClient_(actor, clientId) {
   return !!c && c.salesperson === actor.member_id;
 }
 
-// Clients a person may see: everyone's for Admin and Service Team, only their own for a Salesperson.
+// Clients a person may see: everyone's for Admin and Service Team, only their own for a Salesperson, none for a Telecaller.
 function visibleClientIds_(actor) {
   var out = {};
+  if (isTele_(actor)) return out;
   readRows_('Clients').forEach(function (c) {
     if (isSales_(actor) ? c.salesperson === actor.member_id : (isAdmin_(actor) || c.approval !== 'Awaiting' && c.approval !== 'Rejected')) out[c.client_id] = c;
   });
@@ -64,18 +67,23 @@ function visibleClientIds_(actor) {
 
 /* ---------- permissions ---------- */
 
-var SALES_TABLES = { Clients: 1, Tasks: 1, Reminders: 1, Team: 1, Services: 1, 'Billing periods': 1, Payments: 1, 'Change requests': 1 };
+var SALES_TABLES = { Clients: 1, Tasks: 1, Reminders: 1, Team: 1, Services: 1, 'Billing periods': 1, Payments: 1, 'Change requests': 1, Meetings: 1 };
 var SERVICE_TABLES = { Clients: 1, Tasks: 1, Reminders: 1, Team: 1 };
+var TELE_TABLES = { Meetings: 1, Team: 1 };
+// Everything a Telecaller may call; the rest is refused before it runs.
+var TELE_ACTIONS = { start: 1, whoami: 1, meta: 1, list: 1, get: 1, create: 1, meetings: 1 };
 
 function canRead_(actor, table) {
   tableSpec_(table);
   if (isAdmin_(actor)) return true;
   if (isSales_(actor)) return !!SALES_TABLES[table];
+  if (isTele_(actor)) return !!TELE_TABLES[table];
   return !!SERVICE_TABLES[table];
 }
 
 function rowVisible_(actor, table, r, vis) {
   if (isAdmin_(actor) || table === 'Team') return true;
+  if (table === 'Meetings') return meetingVisible_(actor, r);
   if (table === 'Change requests') return r.requested_by === actor.member_id;
   if (table === 'Reminders') return r.owner === actor.member_id || (isSales_(actor) && !!vis[r.client_id]);
   if (table === 'Clients') return !!vis[r.client_id];
@@ -87,6 +95,7 @@ function rowVisible_(actor, table, r, vis) {
 function viewOf_(actor, table, r) {
   var o = clean_(r);
   if (table === 'Team' && !isAdmin_(actor)) { delete o.telegram_id; delete o.email; }
+  if (table === 'Meetings' && isTele_(actor)) { delete o.outcome; delete o.client_id; }
   if (table === 'Clients' && isService_(actor)) o = { client_id: o.client_id, name: o.name, status: o.status, city: o.city };
   return o;
 }
@@ -164,36 +173,39 @@ function commitCreate_(actor, table, rec, channel) {
   return rec;
 }
 
-function apiCreate_(actor, p) {
+function apiCreate_(actor, p) { return withLock_(function () { return createLocked_(actor, p); }); }
+
+// Callers hold the lock.
+function createLocked_(actor, p) {
   var table = p.table, spec = tableSpec_(table).spec;
   if (spec.system || table === 'Billing periods') fail_('forbidden', table + ' is written by the system only');
-  return withLock_(function () {
-    var rec = buildRecord_(table, p.record, actor);
-    var opening = table === 'Services' ? normOpening_(p.opening || (p.record || {}).opening, rec) : null;
-    if (isAdmin_(actor)) {
-      var made = commitCreate_(actor, table, rec, p._channel);
-      if (opening) applyOpening_(made, opening);
-      return viewOf_(actor, table, made);
-    }
-    if (table === 'Reminders') {
-      if (rec.owner !== actor.member_id) fail_('forbidden', 'You can add reminders for yourself only');
-      if (rec.client_id && isSales_(actor) && !ownsClient_(actor, rec.client_id)) fail_('forbidden', 'That client is not yours');
-      return viewOf_(actor, table, commitCreate_(actor, table, rec, p._channel));
-    }
-    if (!isSales_(actor)) fail_('forbidden', 'Your role cannot add to ' + table);
-    if (table === 'Clients') {
-      rec.salesperson = actor.member_id; rec.approval = 'Awaiting';
-      commitCreate_(actor, table, rec, p._channel);
-      var cr = makeRequest_(actor, table, 'Create', rec.client_id, rec, 'New client ' + rec.name, p._channel);
-      var out = viewOf_(actor, table, rec); out.pending_approval = true; out.cr_id = cr.cr_id;
-      return out;
-    }
-    if (['Services', 'Tasks', 'Payments'].indexOf(table) < 0) fail_('forbidden', 'Your role cannot add to ' + table);
-    if (!ownsClient_(actor, clientIdOf_(table, rec))) fail_('forbidden', 'That client is not yours');
-    var proposed = rec, summary = summarise_(table, rec);
-    if (opening) { proposed = JSON.parse(JSON.stringify(rec)); proposed._opening = opening; summary += openingText_(opening); }
-    return requestResult_(makeRequest_(actor, table, 'Create', '', proposed, summary, p._channel));
-  });
+  if (!canRead_(actor, table)) fail_('forbidden', 'Your role cannot add to ' + table);
+  var rec = buildRecord_(table, p.record, actor);
+  var opening = table === 'Services' ? normOpening_(p.opening || (p.record || {}).opening, rec) : null;
+  if (table === 'Meetings') return createMeeting_(actor, rec, p._channel);
+  if (isAdmin_(actor)) {
+    var made = commitCreate_(actor, table, rec, p._channel);
+    if (opening) applyOpening_(made, opening);
+    return viewOf_(actor, table, made);
+  }
+  if (table === 'Reminders') {
+    if (rec.owner !== actor.member_id) fail_('forbidden', 'You can add reminders for yourself only');
+    if (rec.client_id && isSales_(actor) && !ownsClient_(actor, rec.client_id)) fail_('forbidden', 'That client is not yours');
+    return viewOf_(actor, table, commitCreate_(actor, table, rec, p._channel));
+  }
+  if (!isSales_(actor)) fail_('forbidden', 'Your role cannot add to ' + table);
+  if (table === 'Clients') {
+    rec.salesperson = actor.member_id; rec.approval = 'Awaiting';
+    commitCreate_(actor, table, rec, p._channel);
+    var cr = makeRequest_(actor, table, 'Create', rec.client_id, rec, 'New client ' + rec.name, p._channel);
+    var out = viewOf_(actor, table, rec); out.pending_approval = true; out.cr_id = cr.cr_id;
+    return out;
+  }
+  if (['Services', 'Tasks', 'Payments'].indexOf(table) < 0) fail_('forbidden', 'Your role cannot add to ' + table);
+  if (!ownsClient_(actor, clientIdOf_(table, rec))) fail_('forbidden', 'That client is not yours');
+  var proposed = rec, summary = summarise_(table, rec);
+  if (opening) { proposed = JSON.parse(JSON.stringify(rec)); proposed._opening = opening; summary += openingText_(opening); }
+  return requestResult_(makeRequest_(actor, table, 'Create', '', proposed, summary, p._channel));
 }
 
 var SERVICE_TEAM_TASK_FIELDS = { delivered_qty: 1, status: 1, link: 1 };
@@ -211,7 +223,10 @@ function apiUpdate_(actor, p) {
       if (String(after[c[0]]) !== String(before[c[0]])) changed[c[0]] = after[c[0]];
     });
     if (!Object.keys(changed).length) return viewOf_(actor, table, after);
-    if (!isAdmin_(actor)) {
+    if (table === 'Meetings') {
+      if (!meetingVisible_(actor, row)) fail_('not_found', table + ' ' + p.id + ' not found');
+      checkMeetingChange_(actor, before, changed);
+    } else if (!isAdmin_(actor)) {
       var vis = visibleClientIds_(actor);
       if (!rowVisible_(actor, table, row, vis)) fail_('not_found', table + ' ' + p.id + ' not found');
       if (table === 'Reminders') {
@@ -257,7 +272,7 @@ function updateAs_(actor, table, id, changes, channel) {
 
 var ARCHIVE_VALUE = {
   Clients: ['status', 'Ended'], Services: ['status', 'Ended'], Tasks: ['status', 'Archived'],
-  Reminders: ['status', 'Archived'], Team: ['active', 'No'], 'Billing periods': ['status', 'Cancelled']
+  Reminders: ['status', 'Archived'], Team: ['active', 'No'], Meetings: ['status', 'Cancelled'], 'Billing periods': ['status', 'Cancelled']
 };
 
 function apiArchive_(actor, p) {
@@ -278,7 +293,7 @@ var DELETE_BLOCKERS = {
   Services: [['Billing periods', 'service_id']],
   'Billing periods': [['Payments', 'billing_id']]
 };
-var DELETABLE = { Clients: 1, Services: 1, 'Billing periods': 1, Payments: 1, Tasks: 1, Reminders: 1, Costs: 1, 'Cost rates': 1 };
+var DELETABLE = { Clients: 1, Services: 1, 'Billing periods': 1, Payments: 1, Tasks: 1, Reminders: 1, Costs: 1, 'Cost rates': 1, Meetings: 1 };
 
 // Removes a wrongly entered row for good. The full row is kept in the Change log so it can be restored.
 function apiDelete_(actor, p) {
@@ -341,6 +356,12 @@ function defaults_(table, rec, actor) {
     if (!rec.status) rec.status = 'Open';
     if (!rec.owner) rec.owner = actor.member_id === 'SYSTEM' ? '' : actor.member_id;
   }
+  if (table === 'Meetings') {
+    if (!rec.status) rec.status = 'Scheduled';
+    if (!rec.mode) rec.mode = 'In person';
+    if (!rec.duration_min) rec.duration_min = MEETING_MINUTES_DEFAULT;
+    if (!rec.salesperson && seesMoney_(actor) && actor.member_id !== 'SYSTEM') rec.salesperson = actor.member_id;
+  }
   if (table === 'Team') { if (!rec.active) rec.active = 'Yes'; if (!rec.kind) rec.kind = 'Person'; if (!rec.role) rec.role = ROLES.SERVICE; }
 }
 
@@ -358,6 +379,7 @@ function normalise_(table, before, rec) {
 }
 
 function checkRules_(table, before, rec) {
+  if (table === 'Meetings') checkMeeting_(before, rec);
   if (table === 'Clients' && !rec.name) fail_('bad_value', 'A client needs a name');
   if (table === 'Services') {
     if (!rec.client_id) fail_('bad_value', 'A service needs a client_id');
@@ -389,6 +411,8 @@ function afterWrite_(table, before, after, actor) {
     Object.keys(ids).forEach(function (id) { if (id) refreshBilling_(id); });
   }
   if (table === 'Services' && after) generateBilling_(today_(), after.service_id);
+  if (table === 'Meetings' && after) pingMeeting_(before, after, actor);
+  if (table === 'Clients' && !after) reopenMeetings_(before.client_id);
   if (table === 'Tasks' && after) pingAssignee_(before, after, actor);
 }
 
@@ -440,7 +464,7 @@ function notifyAdmins_(text, buttons) {
 }
 
 function apiApprovals_(actor, p) {
-  if (isService_(actor)) fail_('forbidden', 'The Service Team has no approvals');
+  if (!seesMoney_(actor)) fail_('forbidden', 'Your role has no approvals');
   var team = {}; readRows_('Team').forEach(function (m) { team[m.member_id] = m.name; });
   var rows = readRows_('Change requests').filter(function (r) {
     if (!isAdmin_(actor) && r.requested_by !== actor.member_id) return false;
@@ -481,6 +505,7 @@ function apiDecide_(actor, p) {
       }
     } else if (cr.action === 'Create' && cr.table === 'Clients') {
       systemUpdate_('Clients', cr.record_id, { approval: 'Rejected' }, p._channel);
+      reopenMeetings_(cr.record_id, p._channel);
     }
     var done = systemUpdate_('Change requests', cr.cr_id, { status: approve ? 'Approved' : 'Rejected', decided_by: actor.member_id,
       decided_at: nowIso_(), reason: approve ? '' : String(p.reason || '') }, p._channel);

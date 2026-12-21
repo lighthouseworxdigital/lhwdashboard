@@ -23,8 +23,8 @@ var DEFAULT_IDS = {
 };
 
 // Admin sees and changes everything. A Salesperson works only on their own clients, and their changes wait
-// for an Admin's approval. The Service Team sees all tasks (no money) and marks work delivered.
-var ROLES = { ADMIN: 'Admin', SALES: 'Salesperson', SERVICE: 'Service Team' };
+// for an Admin's approval. A Telecaller books meetings and sees the meeting calendar, nothing else. The Service Team sees all tasks (no money) and marks work delivered.
+var ROLES = { ADMIN: 'Admin', SALES: 'Salesperson', TELE: 'Telecaller', SERVICE: 'Service Team' };
 var GRACE_DAYS_DEFAULT = 7;   // days after the due date before an unpaid fee is Overdue
 var ANCHOR_MONTHLY_INR = 10000; // monthly value at or above this makes a client an Anchor
 
@@ -79,8 +79,21 @@ function sheet_(table) {
   var id = ts.book === 'Finance' ? prop_('FIN_ID') : prop_('OPS_ID');
   if (!BOOK_CACHE_[id]) BOOK_CACHE_[id] = SpreadsheetApp.openById(id);
   var sh = BOOK_CACHE_[id].getSheetByName(table);
+  // tabs added after v2 went live make themselves; an older tab that is missing is a problem to look at
+  if (!sh && ts.spec.auto) {
+    sh = BOOK_CACHE_[id].insertSheet(table);
+    sh.getRange(1, 1, 1, ts.spec.columns.length).setValues([ts.spec.columns.map(function (c) { return c[0]; })]);
+    if (sh.setFrozenRows) sh.setFrozenRows(1);
+  }
   if (!sh) fail_('missing_tab', 'Tab "' + table + '" is missing from the ' + ts.book + ' sheet');
   return SHEET_CACHE_[table] = sh;
+}
+
+function hasTab_(table) {
+  if (SHEET_CACHE_[table]) return true;
+  var id = isFinance_(table) ? prop_('FIN_ID') : prop_('OPS_ID');
+  if (!BOOK_CACHE_[id]) BOOK_CACHE_[id] = SpreadsheetApp.openById(id);
+  return !!BOOK_CACHE_[id].getSheetByName(table);
 }
 
 /* ---------- rows ---------- */
@@ -89,6 +102,7 @@ function sheet_(table) {
 function readRows_(table) {
   if (ROW_CACHE_[table]) return ROW_CACHE_[table].map(function (r) { var o = {}; for (var k in r) o[k] = r[k]; return o; });
   var ts = tableSpec_(table);
+  if (ts.spec.auto && !hasTab_(table)) return []; // made by the first write, which holds the lock
   var sh = sheet_(table);
   var last = sh.getLastRow();
   var cols = ts.spec.columns;
@@ -141,6 +155,10 @@ function checkValue_(table, col, value) {
   }
   value = String(value).trim();
   if (typ === 'date' && !/^\d{4}-\d{2}-\d{2}$/.test(value)) fail_('bad_value', name + ' must be a date like 2026-12-20, got "' + value + '"');
+  if (typ === 'time') {
+    if (/^\d:\d{2}$/.test(value)) value = '0' + value;
+    if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(value)) fail_('bad_value', name + ' must be a 24-hour time like 15:30, got "' + value + '"');
+  }
   if (typ.indexOf('list:') === 0) {
     var allowed = SCHEMA.lists[typ.slice(5)];
     var hit = allowed.filter(function (a) { return a.toLowerCase() === value.toLowerCase(); })[0];

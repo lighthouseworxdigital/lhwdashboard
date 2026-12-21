@@ -69,6 +69,7 @@ function linkOwner_(chatId, fromId, code) {
 }
 
 function helpText_(actor) {
+  if (isTele_(actor)) return 'Tell me who to book a meeting with, when, and who takes it, or ask what is on the calendar.\n\nCommands: /today, /reset, /myid.';
   return 'Tell me what happened or ask a question, in plain words. For example:\n' +
     '- Mark 3 reels delivered for Ruheen\n- What is overdue this week?\n' +
     (seesMoney_(actor) ? '- Ruheen paid 15,000 today by UPI\n- Who has not paid this month?\n- Invoice for Ruheen December\n' : '') +
@@ -173,6 +174,7 @@ function needsConfirm_(tool, input, writesSoFar) {
 
 function runTool_(actor, tool, input, confirmed) {
   input = input || {};
+  if (isTele_(actor) && ['list_records', 'get_record', 'create_record'].indexOf(tool) < 0) fail_('forbidden', 'A Telecaller can only book meetings and see the meeting calendar');
   var p = { table: input.table, id: input.id, record: input.record, changes: input.changes, filter: input.filter,
     search: input.search, limit: input.limit || 50, _channel: 'Telegram' };
   switch (tool) {
@@ -233,6 +235,8 @@ function agentSystem_(actor) {
     'Billing periods are created automatically before each due date; money received is a Payment against a billing period (record_payment), partial payments allowed.',
     'Tasks have package_qty and delivered_qty; pending = package - delivered; use mark_delivered for "3 reels delivered".',
     isSales_(actor) ? 'This person is a Salesperson: their creates and edits become change requests for an Admin; tell them it is sent for approval.' : '',
+    'Meetings are sales meetings with prospects; booking and moving them needs no approval. They are closed into clients in the app, not here.',
+    isTele_(actor) ? 'This person is a Telecaller: they can only add Meetings (always say who takes it) and read the calendar.' : '',
     isService_(actor) ? 'This person is on the Service Team: they see tasks only (no money) and can mark work delivered.' : '',
     'Relative dates become YYYY-MM-DD. Amounts are whole rupees. If a name matches more than one record, or a detail is missing, ask one short question.',
     'Some changes (money, archiving, team, many at once) are held for a Yes tap; the tool result will say so. Tell the person briefly what is waiting.',

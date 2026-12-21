@@ -22,6 +22,8 @@ Reply: `{"ok": true, "data": ...}` or `{"ok": false, "error": "<code>", "message
 | create | table, record {column: value} (no ID: it is assigned) | the new row | Contributor (own items) |
 | update | table, id, changes {column: value} | the updated row | Contributor (own items) |
 | archive | table, id | the row, now Ended/Archived/Cancelled | Admin |
+| meetings | month? (YYYY-MM) | that month's meetings in full weeks, cut to the caller's role | Telecaller |
+| close_meeting | meeting_id, record? (client fields), outcome? | the new client; the meeting becomes Closed | Salesperson (own meetings) |
 | summary | none | overdue, due this week, reminders (+ renewals, unpaid for money roles) | Viewer |
 | finance_summary | month? (YYYY-MM) | fees, cost, margin by client and by service | Owner or key with money access |
 | finance_trend | months? (1-12) | fees, cost, margin per month | same |

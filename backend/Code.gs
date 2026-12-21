@@ -16,6 +16,7 @@ var SCHEMA = {
   "role": [
    "Admin",
    "Salesperson",
+   "Telecaller",
    "Service Team"
   ],
   "member_kind": [
@@ -108,6 +109,19 @@ var SCHEMA = {
    "Done",
    "Snoozed",
    "Archived"
+  ],
+  "meeting_mode": [
+   "In person",
+   "Video call",
+   "Phone call"
+  ],
+  "meeting_status": [
+   "Scheduled",
+   "Closed",
+   "Follow-up",
+   "Not interested",
+   "No-show",
+   "Cancelled"
   ],
   "cr_action": [
    "Create",
@@ -292,6 +306,99 @@ var SCHEMA = {
      ]
     ]
    },
+   "Meetings": {
+    "id": "meeting_id",
+    "prefix": "MT-",
+    "pad": 4,
+    "auto": true,
+    "columns": [
+     [
+      "meeting_id",
+      "id",
+      "Unique ID, e.g. MT-0001"
+     ],
+     [
+      "name",
+      "text",
+      "Business or person to meet"
+     ],
+     [
+      "contact_name",
+      "text",
+      "Contact person"
+     ],
+     [
+      "phone",
+      "text",
+      "Phone number, as text"
+     ],
+     [
+      "city",
+      "text",
+      "City"
+     ],
+     [
+      "interest",
+      "text",
+      "What they want, e.g. Meta ads"
+     ],
+     [
+      "date",
+      "date",
+      "Meeting date, YYYY-MM-DD"
+     ],
+     [
+      "time",
+      "time",
+      "Start time, HH:MM (24-hour)"
+     ],
+     [
+      "duration_min",
+      "number",
+      "Length in minutes"
+     ],
+     [
+      "mode",
+      "list:meeting_mode",
+      "In person, Video call or Phone call"
+     ],
+     [
+      "place",
+      "text",
+      "Address or meeting link"
+     ],
+     [
+      "salesperson",
+      "ref:Team",
+      "Who takes the meeting"
+     ],
+     [
+      "scheduled_by",
+      "ref:Team",
+      "Who booked it"
+     ],
+     [
+      "status",
+      "list:meeting_status",
+      "Scheduled, Closed (became a client), Follow-up, Not interested, No-show or Cancelled"
+     ],
+     [
+      "notes",
+      "text",
+      "Notes for the meeting"
+     ],
+     [
+      "outcome",
+      "text",
+      "What came out of it"
+     ],
+     [
+      "client_id",
+      "ref:Clients",
+      "Client it became, once closed"
+     ]
+    ]
+   },
    "Team": {
     "id": "member_id",
     "prefix": "TM-",
@@ -310,7 +417,7 @@ var SCHEMA = {
      [
       "role",
       "list:role",
-      "Admin, Salesperson or Service Team"
+      "Admin, Salesperson, Telecaller or Service Team"
      ],
      [
       "job",
@@ -758,8 +865,8 @@ var DEFAULT_IDS = {
 };
 
 // Admin sees and changes everything. A Salesperson works only on their own clients, and their changes wait
-// for an Admin's approval. The Service Team sees all tasks (no money) and marks work delivered.
-var ROLES = { ADMIN: 'Admin', SALES: 'Salesperson', SERVICE: 'Service Team' };
+// for an Admin's approval. A Telecaller books meetings and sees the meeting calendar, nothing else. The Service Team sees all tasks (no money) and marks work delivered.
+var ROLES = { ADMIN: 'Admin', SALES: 'Salesperson', TELE: 'Telecaller', SERVICE: 'Service Team' };
 var GRACE_DAYS_DEFAULT = 7;   // days after the due date before an unpaid fee is Overdue
 var ANCHOR_MONTHLY_INR = 10000; // monthly value at or above this makes a client an Anchor
 
@@ -814,8 +921,21 @@ function sheet_(table) {
   var id = ts.book === 'Finance' ? prop_('FIN_ID') : prop_('OPS_ID');
   if (!BOOK_CACHE_[id]) BOOK_CACHE_[id] = SpreadsheetApp.openById(id);
   var sh = BOOK_CACHE_[id].getSheetByName(table);
+  // tabs added after v2 went live make themselves; an older tab that is missing is a problem to look at
+  if (!sh && ts.spec.auto) {
+    sh = BOOK_CACHE_[id].insertSheet(table);
+    sh.getRange(1, 1, 1, ts.spec.columns.length).setValues([ts.spec.columns.map(function (c) { return c[0]; })]);
+    if (sh.setFrozenRows) sh.setFrozenRows(1);
+  }
   if (!sh) fail_('missing_tab', 'Tab "' + table + '" is missing from the ' + ts.book + ' sheet');
   return SHEET_CACHE_[table] = sh;
+}
+
+function hasTab_(table) {
+  if (SHEET_CACHE_[table]) return true;
+  var id = isFinance_(table) ? prop_('FIN_ID') : prop_('OPS_ID');
+  if (!BOOK_CACHE_[id]) BOOK_CACHE_[id] = SpreadsheetApp.openById(id);
+  return !!BOOK_CACHE_[id].getSheetByName(table);
 }
 
 /* ---------- rows ---------- */
@@ -824,6 +944,7 @@ function sheet_(table) {
 function readRows_(table) {
   if (ROW_CACHE_[table]) return ROW_CACHE_[table].map(function (r) { var o = {}; for (var k in r) o[k] = r[k]; return o; });
   var ts = tableSpec_(table);
+  if (ts.spec.auto && !hasTab_(table)) return []; // made by the first write, which holds the lock
   var sh = sheet_(table);
   var last = sh.getLastRow();
   var cols = ts.spec.columns;
@@ -876,6 +997,10 @@ function checkValue_(table, col, value) {
   }
   value = String(value).trim();
   if (typ === 'date' && !/^\d{4}-\d{2}-\d{2}$/.test(value)) fail_('bad_value', name + ' must be a date like 2026-12-20, got "' + value + '"');
+  if (typ === 'time') {
+    if (/^\d:\d{2}$/.test(value)) value = '0' + value;
+    if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(value)) fail_('bad_value', name + ' must be a 24-hour time like 15:30, got "' + value + '"');
+  }
   if (typ.indexOf('list:') === 0) {
     var allowed = SCHEMA.lists[typ.slice(5)];
     var hit = allowed.filter(function (a) { return a.toLowerCase() === value.toLowerCase(); })[0];
@@ -959,6 +1084,7 @@ function memberById_(id) {
 function normRole_(r) {
   if (r === 'Owner' || r === 'Admin') return ROLES.ADMIN;
   if (r === 'Salesperson') return ROLES.SALES;
+  if (r === 'Telecaller') return ROLES.TELE;
   return ROLES.SERVICE;
 }
 
@@ -980,6 +1106,7 @@ function actorFromKey_(key) {
 
 function isAdmin_(a) { return a.role === ROLES.ADMIN; }
 function isSales_(a) { return a.role === ROLES.SALES; }
+function isTele_(a) { return a.role === ROLES.TELE; }
 function isService_(a) { return a.role === ROLES.SERVICE; }
 function seesMoney_(a) { return isAdmin_(a) || isSales_(a); }
 
@@ -1002,9 +1129,10 @@ function ownsClient_(actor, clientId) {
   return !!c && c.salesperson === actor.member_id;
 }
 
-// Clients a person may see: everyone's for Admin and Service Team, only their own for a Salesperson.
+// Clients a person may see: everyone's for Admin and Service Team, only their own for a Salesperson, none for a Telecaller.
 function visibleClientIds_(actor) {
   var out = {};
+  if (isTele_(actor)) return out;
   readRows_('Clients').forEach(function (c) {
     if (isSales_(actor) ? c.salesperson === actor.member_id : (isAdmin_(actor) || c.approval !== 'Awaiting' && c.approval !== 'Rejected')) out[c.client_id] = c;
   });
@@ -1013,18 +1141,23 @@ function visibleClientIds_(actor) {
 
 /* ---------- permissions ---------- */
 
-var SALES_TABLES = { Clients: 1, Tasks: 1, Reminders: 1, Team: 1, Services: 1, 'Billing periods': 1, Payments: 1, 'Change requests': 1 };
+var SALES_TABLES = { Clients: 1, Tasks: 1, Reminders: 1, Team: 1, Services: 1, 'Billing periods': 1, Payments: 1, 'Change requests': 1, Meetings: 1 };
 var SERVICE_TABLES = { Clients: 1, Tasks: 1, Reminders: 1, Team: 1 };
+var TELE_TABLES = { Meetings: 1, Team: 1 };
+// Everything a Telecaller may call; the rest is refused before it runs.
+var TELE_ACTIONS = { start: 1, whoami: 1, meta: 1, list: 1, get: 1, create: 1, meetings: 1 };
 
 function canRead_(actor, table) {
   tableSpec_(table);
   if (isAdmin_(actor)) return true;
   if (isSales_(actor)) return !!SALES_TABLES[table];
+  if (isTele_(actor)) return !!TELE_TABLES[table];
   return !!SERVICE_TABLES[table];
 }
 
 function rowVisible_(actor, table, r, vis) {
   if (isAdmin_(actor) || table === 'Team') return true;
+  if (table === 'Meetings') return meetingVisible_(actor, r);
   if (table === 'Change requests') return r.requested_by === actor.member_id;
   if (table === 'Reminders') return r.owner === actor.member_id || (isSales_(actor) && !!vis[r.client_id]);
   if (table === 'Clients') return !!vis[r.client_id];
@@ -1036,6 +1169,7 @@ function rowVisible_(actor, table, r, vis) {
 function viewOf_(actor, table, r) {
   var o = clean_(r);
   if (table === 'Team' && !isAdmin_(actor)) { delete o.telegram_id; delete o.email; }
+  if (table === 'Meetings' && isTele_(actor)) { delete o.outcome; delete o.client_id; }
   if (table === 'Clients' && isService_(actor)) o = { client_id: o.client_id, name: o.name, status: o.status, city: o.city };
   return o;
 }
@@ -1113,36 +1247,39 @@ function commitCreate_(actor, table, rec, channel) {
   return rec;
 }
 
-function apiCreate_(actor, p) {
+function apiCreate_(actor, p) { return withLock_(function () { return createLocked_(actor, p); }); }
+
+// Callers hold the lock.
+function createLocked_(actor, p) {
   var table = p.table, spec = tableSpec_(table).spec;
   if (spec.system || table === 'Billing periods') fail_('forbidden', table + ' is written by the system only');
-  return withLock_(function () {
-    var rec = buildRecord_(table, p.record, actor);
-    var opening = table === 'Services' ? normOpening_(p.opening || (p.record || {}).opening, rec) : null;
-    if (isAdmin_(actor)) {
-      var made = commitCreate_(actor, table, rec, p._channel);
-      if (opening) applyOpening_(made, opening);
-      return viewOf_(actor, table, made);
-    }
-    if (table === 'Reminders') {
-      if (rec.owner !== actor.member_id) fail_('forbidden', 'You can add reminders for yourself only');
-      if (rec.client_id && isSales_(actor) && !ownsClient_(actor, rec.client_id)) fail_('forbidden', 'That client is not yours');
-      return viewOf_(actor, table, commitCreate_(actor, table, rec, p._channel));
-    }
-    if (!isSales_(actor)) fail_('forbidden', 'Your role cannot add to ' + table);
-    if (table === 'Clients') {
-      rec.salesperson = actor.member_id; rec.approval = 'Awaiting';
-      commitCreate_(actor, table, rec, p._channel);
-      var cr = makeRequest_(actor, table, 'Create', rec.client_id, rec, 'New client ' + rec.name, p._channel);
-      var out = viewOf_(actor, table, rec); out.pending_approval = true; out.cr_id = cr.cr_id;
-      return out;
-    }
-    if (['Services', 'Tasks', 'Payments'].indexOf(table) < 0) fail_('forbidden', 'Your role cannot add to ' + table);
-    if (!ownsClient_(actor, clientIdOf_(table, rec))) fail_('forbidden', 'That client is not yours');
-    var proposed = rec, summary = summarise_(table, rec);
-    if (opening) { proposed = JSON.parse(JSON.stringify(rec)); proposed._opening = opening; summary += openingText_(opening); }
-    return requestResult_(makeRequest_(actor, table, 'Create', '', proposed, summary, p._channel));
-  });
+  if (!canRead_(actor, table)) fail_('forbidden', 'Your role cannot add to ' + table);
+  var rec = buildRecord_(table, p.record, actor);
+  var opening = table === 'Services' ? normOpening_(p.opening || (p.record || {}).opening, rec) : null;
+  if (table === 'Meetings') return createMeeting_(actor, rec, p._channel);
+  if (isAdmin_(actor)) {
+    var made = commitCreate_(actor, table, rec, p._channel);
+    if (opening) applyOpening_(made, opening);
+    return viewOf_(actor, table, made);
+  }
+  if (table === 'Reminders') {
+    if (rec.owner !== actor.member_id) fail_('forbidden', 'You can add reminders for yourself only');
+    if (rec.client_id && isSales_(actor) && !ownsClient_(actor, rec.client_id)) fail_('forbidden', 'That client is not yours');
+    return viewOf_(actor, table, commitCreate_(actor, table, rec, p._channel));
+  }
+  if (!isSales_(actor)) fail_('forbidden', 'Your role cannot add to ' + table);
+  if (table === 'Clients') {
+    rec.salesperson = actor.member_id; rec.approval = 'Awaiting';
+    commitCreate_(actor, table, rec, p._channel);
+    var cr = makeRequest_(actor, table, 'Create', rec.client_id, rec, 'New client ' + rec.name, p._channel);
+    var out = viewOf_(actor, table, rec); out.pending_approval = true; out.cr_id = cr.cr_id;
+    return out;
+  }
+  if (['Services', 'Tasks', 'Payments'].indexOf(table) < 0) fail_('forbidden', 'Your role cannot add to ' + table);
+  if (!ownsClient_(actor, clientIdOf_(table, rec))) fail_('forbidden', 'That client is not yours');
+  var proposed = rec, summary = summarise_(table, rec);
+  if (opening) { proposed = JSON.parse(JSON.stringify(rec)); proposed._opening = opening; summary += openingText_(opening); }
+  return requestResult_(makeRequest_(actor, table, 'Create', '', proposed, summary, p._channel));
 }
 
 var SERVICE_TEAM_TASK_FIELDS = { delivered_qty: 1, status: 1, link: 1 };
@@ -1160,7 +1297,10 @@ function apiUpdate_(actor, p) {
       if (String(after[c[0]]) !== String(before[c[0]])) changed[c[0]] = after[c[0]];
     });
     if (!Object.keys(changed).length) return viewOf_(actor, table, after);
-    if (!isAdmin_(actor)) {
+    if (table === 'Meetings') {
+      if (!meetingVisible_(actor, row)) fail_('not_found', table + ' ' + p.id + ' not found');
+      checkMeetingChange_(actor, before, changed);
+    } else if (!isAdmin_(actor)) {
       var vis = visibleClientIds_(actor);
       if (!rowVisible_(actor, table, row, vis)) fail_('not_found', table + ' ' + p.id + ' not found');
       if (table === 'Reminders') {
@@ -1206,7 +1346,7 @@ function updateAs_(actor, table, id, changes, channel) {
 
 var ARCHIVE_VALUE = {
   Clients: ['status', 'Ended'], Services: ['status', 'Ended'], Tasks: ['status', 'Archived'],
-  Reminders: ['status', 'Archived'], Team: ['active', 'No'], 'Billing periods': ['status', 'Cancelled']
+  Reminders: ['status', 'Archived'], Team: ['active', 'No'], Meetings: ['status', 'Cancelled'], 'Billing periods': ['status', 'Cancelled']
 };
 
 function apiArchive_(actor, p) {
@@ -1227,7 +1367,7 @@ var DELETE_BLOCKERS = {
   Services: [['Billing periods', 'service_id']],
   'Billing periods': [['Payments', 'billing_id']]
 };
-var DELETABLE = { Clients: 1, Services: 1, 'Billing periods': 1, Payments: 1, Tasks: 1, Reminders: 1, Costs: 1, 'Cost rates': 1 };
+var DELETABLE = { Clients: 1, Services: 1, 'Billing periods': 1, Payments: 1, Tasks: 1, Reminders: 1, Costs: 1, 'Cost rates': 1, Meetings: 1 };
 
 // Removes a wrongly entered row for good. The full row is kept in the Change log so it can be restored.
 function apiDelete_(actor, p) {
@@ -1290,6 +1430,12 @@ function defaults_(table, rec, actor) {
     if (!rec.status) rec.status = 'Open';
     if (!rec.owner) rec.owner = actor.member_id === 'SYSTEM' ? '' : actor.member_id;
   }
+  if (table === 'Meetings') {
+    if (!rec.status) rec.status = 'Scheduled';
+    if (!rec.mode) rec.mode = 'In person';
+    if (!rec.duration_min) rec.duration_min = MEETING_MINUTES_DEFAULT;
+    if (!rec.salesperson && seesMoney_(actor) && actor.member_id !== 'SYSTEM') rec.salesperson = actor.member_id;
+  }
   if (table === 'Team') { if (!rec.active) rec.active = 'Yes'; if (!rec.kind) rec.kind = 'Person'; if (!rec.role) rec.role = ROLES.SERVICE; }
 }
 
@@ -1307,6 +1453,7 @@ function normalise_(table, before, rec) {
 }
 
 function checkRules_(table, before, rec) {
+  if (table === 'Meetings') checkMeeting_(before, rec);
   if (table === 'Clients' && !rec.name) fail_('bad_value', 'A client needs a name');
   if (table === 'Services') {
     if (!rec.client_id) fail_('bad_value', 'A service needs a client_id');
@@ -1338,6 +1485,8 @@ function afterWrite_(table, before, after, actor) {
     Object.keys(ids).forEach(function (id) { if (id) refreshBilling_(id); });
   }
   if (table === 'Services' && after) generateBilling_(today_(), after.service_id);
+  if (table === 'Meetings' && after) pingMeeting_(before, after, actor);
+  if (table === 'Clients' && !after) reopenMeetings_(before.client_id);
   if (table === 'Tasks' && after) pingAssignee_(before, after, actor);
 }
 
@@ -1389,7 +1538,7 @@ function notifyAdmins_(text, buttons) {
 }
 
 function apiApprovals_(actor, p) {
-  if (isService_(actor)) fail_('forbidden', 'The Service Team has no approvals');
+  if (!seesMoney_(actor)) fail_('forbidden', 'Your role has no approvals');
   var team = {}; readRows_('Team').forEach(function (m) { team[m.member_id] = m.name; });
   var rows = readRows_('Change requests').filter(function (r) {
     if (!isAdmin_(actor) && r.requested_by !== actor.member_id) return false;
@@ -1430,6 +1579,7 @@ function apiDecide_(actor, p) {
       }
     } else if (cr.action === 'Create' && cr.table === 'Clients') {
       systemUpdate_('Clients', cr.record_id, { approval: 'Rejected' }, p._channel);
+      reopenMeetings_(cr.record_id, p._channel);
     }
     var done = systemUpdate_('Change requests', cr.cr_id, { status: approve ? 'Approved' : 'Rejected', decided_by: actor.member_id,
       decided_at: nowIso_(), reason: approve ? '' : String(p.reason || '') }, p._channel);
@@ -1850,6 +2000,115 @@ function applyContractRequest_(actor, cr, proposed, channel) {
   return findRow_(op.table, cr.record_id);
 }
 
+/* ---------- meetings: booked by the telecaller, held by a salesperson or Admin, closed into clients ---------- */
+
+var MEETING_MINUTES_DEFAULT = 60;
+
+function minutesOf_(hhmm) { return Number(hhmm.slice(0, 2)) * 60 + Number(hhmm.slice(3, 5)); }
+
+// A salesperson sees the meetings they hold or booked; Admin and Telecaller see the whole calendar.
+function meetingVisible_(actor, r) {
+  if (isAdmin_(actor) || isTele_(actor)) return true;
+  return isSales_(actor) && (r.salesperson === actor.member_id || r.scheduled_by === actor.member_id);
+}
+
+function checkMeeting_(before, rec) {
+  if (!rec.name) fail_('bad_value', 'Say who the meeting is with (name)');
+  if (!rec.date || !rec.time) fail_('bad_value', 'A meeting needs a date and a time');
+  if (!rec.salesperson) fail_('bad_value', 'Pick who takes the meeting');
+  var mins = Number(rec.duration_min);
+  if (!(mins >= 5 && mins <= 600)) fail_('bad_value', 'duration_min must be between 5 and 600');
+  var was = before ? before.status : '';
+  // closing makes a client, so it only happens through close_meeting
+  if (was !== rec.status && (was === 'Closed' || rec.status === 'Closed'))
+    fail_('bad_value', was === 'Closed' ? 'This meeting is closed and its client is on the dashboard' : 'Use close_meeting to close a meeting into a client');
+  if (!before || before.salesperson !== rec.salesperson) {
+    var m = memberById_(rec.salesperson), role = m && normRole_(m.role);
+    if (!m || m.active !== 'Yes' || (role !== ROLES.ADMIN && role !== ROLES.SALES)) fail_('bad_value', 'Meetings are taken by an active Salesperson or Admin');
+  }
+  var moved = !before || ['date', 'time', 'duration_min', 'salesperson', 'status'].some(function (k) { return String(before[k]) !== String(rec[k]); });
+  if (rec.status !== 'Scheduled' || !moved) return;
+  var from = minutesOf_(rec.time), to = from + mins;
+  var clash = readRows_('Meetings').filter(function (x) {
+    if (x.status !== 'Scheduled' || x.meeting_id === rec.meeting_id || x.salesperson !== rec.salesperson || x.date !== rec.date) return false;
+    var a = minutesOf_(x.time);
+    return a < to && from < a + (Number(x.duration_min) || MEETING_MINUTES_DEFAULT);
+  })[0];
+  if (clash) fail_('busy_slot', memberById_(rec.salesperson).name + ' already has a meeting at ' + clash.time + ' for ' + clash.duration_min + ' min with ' + clash.name);
+}
+
+// Booking needs no approval: no money or client record is involved yet.
+function createMeeting_(actor, rec, channel) {
+  if (!isAdmin_(actor)) {
+    if (isSales_(actor) && rec.salesperson !== actor.member_id) fail_('forbidden', 'You can book meetings for yourself only');
+    if (isTele_(actor) && rec.date + ' ' + rec.time < nowIso_().slice(0, 16).replace('T', ' ')) fail_('bad_value', 'That time has already passed');
+    rec.status = 'Scheduled'; rec.outcome = '';
+    checkMeeting_(null, rec); // again, now that it counts as Scheduled
+  }
+  rec.client_id = ''; rec.scheduled_by = actor.member_id;
+  return viewOf_(actor, 'Meetings', commitCreate_(actor, 'Meetings', rec, channel));
+}
+
+function checkMeetingChange_(actor, before, changed) {
+  if (changed.client_id !== undefined || changed.scheduled_by !== undefined) fail_('forbidden', 'client_id and scheduled_by are set by the system');
+  if (isAdmin_(actor)) return;
+  if (!isSales_(actor) || before.salesperson !== actor.member_id) fail_('forbidden', 'Only the person taking the meeting or an Admin can change it');
+  if (changed.salesperson !== undefined) fail_('forbidden', 'Only an Admin can hand a meeting to someone else');
+}
+
+function pingMeeting_(before, after, actor) {
+  if (after.salesperson === actor.member_id || after.status !== 'Scheduled') return;
+  if (before && before.date === after.date && before.time === after.time && before.salesperson === after.salesperson) return;
+  try {
+    var m = memberById_(after.salesperson);
+    if (m && m.telegram_id && m.active === 'Yes') tgSend_(m.telegram_id, (before ? 'Meeting moved: ' : 'New meeting: ') + after.name + ', ' + after.date + ' at ' + after.time +
+      (after.place ? ', ' + after.place : '') + (after.phone ? ', ' + after.phone : '') + ' [' + after.meeting_id + ']');
+  } catch (e) { console.warn('meeting ping failed: ' + e); }
+}
+
+// One month of the calendar, as full weeks from Monday.
+function apiMeetings_(actor, p) {
+  if (!canRead_(actor, 'Meetings')) fail_('forbidden', 'Your role cannot see meetings');
+  var m = p.month || curMonth_();
+  if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(m)) fail_('bad_value', 'month must look like 2026-12');
+  var first = m + '-01', dow = (new Date(first + 'T12:00:00Z').getUTCDay() + 6) % 7;
+  var from = addDays_(first, -dow), to = addDays_(from, 41), team = {};
+  readRows_('Team').forEach(function (x) { team[x.member_id] = x.name; });
+  var rows = readRows_('Meetings').filter(function (r) { return r.date >= from && r.date <= to && meetingVisible_(actor, r); })
+    .sort(function (a, b) { return (a.date + a.time).localeCompare(b.date + b.time); })
+    .map(function (r) {
+      var o = viewOf_(actor, 'Meetings', r);
+      o.salesperson_name = team[r.salesperson] || ''; o.scheduled_by_name = team[r.scheduled_by] || '';
+      return o;
+    });
+  return { month: m, from: from, to: to, today: today_(), rows: rows };
+}
+
+// The client said yes: adds the client (a salesperson's waits for approval, as always) and links the meeting to it.
+function apiCloseMeeting_(actor, p) {
+  if (!seesMoney_(actor)) fail_('forbidden', 'Your role cannot close a meeting');
+  return withLock_(function () {
+    var mt = findRow_('Meetings', p.meeting_id);
+    if (!mt || !meetingVisible_(actor, mt)) fail_('not_found', 'Meeting ' + p.meeting_id + ' not found');
+    checkMeetingChange_(actor, mt, {});
+    if (mt.status === 'Closed') fail_('already_closed', p.meeting_id + ' is already closed as ' + mt.client_id);
+    var rec = { name: mt.name, phone: mt.phone, contact_name: mt.contact_name, city: mt.city, salesperson: mt.salesperson };
+    for (var k in (p.record || {})) rec[k] = p.record[k];
+    var client = createLocked_(actor, { table: 'Clients', record: rec, _channel: p._channel });
+    var ch = { status: 'Closed', client_id: client.client_id };
+    if (p.outcome) ch.outcome = String(p.outcome).trim();
+    updateAs_(actor, 'Meetings', mt.meeting_id, ch, p._channel);
+    return client;
+  });
+}
+
+// The client made from a meeting was rejected or deleted: the meeting can be closed again.
+function reopenMeetings_(clientId, channel) {
+  readRows_('Meetings').forEach(function (r) {
+    if (r.client_id === clientId) systemUpdate_('Meetings', r.meeting_id, { status: 'Scheduled', client_id: '' }, channel);
+  });
+}
+
 /* ---------- screen data: one call per screen, already cut to the caller's role ---------- */
 
 function curMonth_() { return today_().slice(0, 7); }
@@ -2161,6 +2420,8 @@ function apiSummary_(actor, p) {
       return (r.status === 'Open' || r.status === 'Snoozed') && r.due_date && r.due_date <= week && (isAdmin_(actor) || r.owner === actor.member_id);
     }).map(function (r) { var o = clean_(r); o.client_name = (D.vis[r.client_id] || {}).name || ''; return o; })
   };
+  if (canRead_(actor, 'Meetings')) out.meetings_today = readRows_('Meetings').filter(function (r) { return r.date === t && r.status === 'Scheduled' && meetingVisible_(actor, r); })
+    .sort(function (a, b) { return a.time.localeCompare(b.time); }).map(function (r) { return viewOf_(actor, 'Meetings', r); });
   if (seesMoney_(actor)) {
     var open = openBilling_(D).map(function (b) { return billingView_(D, b); });
     out.renewals = open.filter(function (b) { return b.due_date >= t && b.due_date <= week; });
@@ -2217,7 +2478,7 @@ function apiMeta_(actor) {
 
 // Everything the app needs to open, in one call.
 function apiStart_(actor) {
-  return { me: actor, meta: apiMeta_(actor), clients: apiList_(actor, { table: 'Clients', limit: 2000 }).rows, team: apiList_(actor, { table: 'Team' }).rows };
+  return { me: actor, meta: apiMeta_(actor), clients: canRead_(actor, 'Clients') ? apiList_(actor, { table: 'Clients', limit: 2000 }).rows : [], team: apiList_(actor, { table: 'Team' }).rows };
 }
 
 var ACTIONS = {
@@ -2229,6 +2490,7 @@ var ACTIONS = {
   tasks: apiTasks_, deliver: apiDeliver_, costs: apiCosts_, calendar: apiCalendar_, summary: apiSummary_,
   edit_period: contractAction_('edit_period'), decline_period: contractAction_('decline_period'),
   end_service: contractAction_('end_service'), restart_service: contractAction_('restart_service'),
+  meetings: apiMeetings_, close_meeting: apiCloseMeeting_,
   approvals: apiApprovals_, decide: apiDecide_,
   invoice: function (a, p) { return apiInvoice_(a, p); },
   run_rules: function (a) { needAdmin_(a); return withLock_(function () { var r = runRules_(); return { created: r.created, turned_overdue: r.turned_overdue.length }; }); },
@@ -2258,6 +2520,7 @@ function runAction_(key, action, params, channel) {
     var actor = actorFromKey_(key);
     var fn = ACTIONS[action];
     if (!fn) fail_('unknown_action', 'Unknown action "' + action + '". Actions: ' + Object.keys(ACTIONS).join(', '));
+    if (isTele_(actor) && !TELE_ACTIONS[action]) fail_('forbidden', 'A Telecaller can only book meetings and see the meeting calendar');
     params._channel = ['App', 'API', 'Claude', 'Agent'].indexOf(channel) >= 0 ? channel : 'API';
     return { ok: true, data: fn(actor, params) };
   } catch (err) {
@@ -2336,6 +2599,7 @@ function linkOwner_(chatId, fromId, code) {
 }
 
 function helpText_(actor) {
+  if (isTele_(actor)) return 'Tell me who to book a meeting with, when, and who takes it, or ask what is on the calendar.\n\nCommands: /today, /reset, /myid.';
   return 'Tell me what happened or ask a question, in plain words. For example:\n' +
     '- Mark 3 reels delivered for Ruheen\n- What is overdue this week?\n' +
     (seesMoney_(actor) ? '- Ruheen paid 15,000 today by UPI\n- Who has not paid this month?\n- Invoice for Ruheen December\n' : '') +
@@ -2440,6 +2704,7 @@ function needsConfirm_(tool, input, writesSoFar) {
 
 function runTool_(actor, tool, input, confirmed) {
   input = input || {};
+  if (isTele_(actor) && ['list_records', 'get_record', 'create_record'].indexOf(tool) < 0) fail_('forbidden', 'A Telecaller can only book meetings and see the meeting calendar');
   var p = { table: input.table, id: input.id, record: input.record, changes: input.changes, filter: input.filter,
     search: input.search, limit: input.limit || 50, _channel: 'Telegram' };
   switch (tool) {
@@ -2500,6 +2765,8 @@ function agentSystem_(actor) {
     'Billing periods are created automatically before each due date; money received is a Payment against a billing period (record_payment), partial payments allowed.',
     'Tasks have package_qty and delivered_qty; pending = package - delivered; use mark_delivered for "3 reels delivered".',
     isSales_(actor) ? 'This person is a Salesperson: their creates and edits become change requests for an Admin; tell them it is sent for approval.' : '',
+    'Meetings are sales meetings with prospects; booking and moving them needs no approval. They are closed into clients in the app, not here.',
+    isTele_(actor) ? 'This person is a Telecaller: they can only add Meetings (always say who takes it) and read the calendar.' : '',
     isService_(actor) ? 'This person is on the Service Team: they see tasks only (no money) and can mark work delivered.' : '',
     'Relative dates become YYYY-MM-DD. Amounts are whole rupees. If a name matches more than one record, or a detail is missing, ask one short question.',
     'Some changes (money, archiving, team, many at once) are held for a Yes tap; the tool result will say so. Tell the person briefly what is waiting.',
@@ -2707,7 +2974,11 @@ function briefText_(actor) {
     if (s.renewals.length) { L.push(''); L.push('Due in the next 7 days:'); s.renewals.slice(0, 10).forEach(function (b) { L.push(fee(b)); }); }
     if (s.approvals_pending) { L.push(''); L.push(s.approvals_pending + ' change request' + (s.approvals_pending === 1 ? '' : 's') + (isAdmin_(actor) ? ' waiting for your approval.' : ' waiting for an Admin.')); }
   }
-  L.push(''); L.push(s.overdue_tasks.length ? 'Delivery overdue (' + s.overdue_tasks.length + '):' : 'No delivery overdue.');
+  if (s.meetings_today && (s.meetings_today.length || isTele_(actor))) {
+    L.push(''); L.push(s.meetings_today.length ? 'Meetings today:' : 'No meetings today.');
+    s.meetings_today.forEach(function (r) { L.push('- ' + r.time + ' ' + r.name + (r.place ? ', ' + r.place : '') + ' [' + r.meeting_id + ']'); });
+  }
+  if (!isTele_(actor)) { L.push(''); L.push(s.overdue_tasks.length ? 'Delivery overdue (' + s.overdue_tasks.length + '):' : 'No delivery overdue.'); }
   s.overdue_tasks.slice(0, 10).forEach(function (d) { L.push(tk(d)); });
   if (s.tasks_due_this_week.length) { L.push(''); L.push('Due this week:'); s.tasks_due_this_week.slice(0, 10).forEach(function (d) { L.push(tk(d)); }); }
   if (s.reminders.length) { L.push(''); L.push('Reminders:'); s.reminders.forEach(function (r) { L.push('- ' + r.text + ', ' + r.due_date + ' [' + r.reminder_id + ']'); }); }
@@ -2739,7 +3010,7 @@ function dailyJob() {
   readRows_('Team').filter(function (m) { return m.active === 'Yes' && m.telegram_id && m.kind !== 'Agent'; }).forEach(function (m) {
     try {
       var actor = actorFromMember_(m), s = apiSummary_(actor, {});
-      var quiet = !s.overdue_tasks.length && !s.tasks_due_this_week.length && !s.reminders.length && !(s.renewals || []).length && !(s.overdue_fees || []).length && !s.approvals_pending;
+      var quiet = !s.overdue_tasks.length && !s.tasks_due_this_week.length && !s.reminders.length && !(s.renewals || []).length && !(s.overdue_fees || []).length && !s.approvals_pending && !(s.meetings_today || []).length;
       if (quiet && !isAdmin_(actor)) return;
       tgSend_(m.telegram_id, briefText_(actor), briefButtons_(actor));
       if (isAdmin_(actor) && monday) weeklySummary_(m.telegram_id, actor, t);

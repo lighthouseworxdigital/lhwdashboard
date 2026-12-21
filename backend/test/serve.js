@@ -16,9 +16,9 @@ const t = C.today_();
 const d = n => C.addDays_(t, n);
 const m0 = t.slice(0, 7), mStart = n => C.monthAdd_(m0, n) + '-01';
 
-[['Riya Sharma', 'Salesperson', 'Sales'], ['Karan Mehta', 'Salesperson', 'Sales'], ['Dev', 'Service Team', 'Graphic designer'], ['Neha', 'Service Team', 'Video editor']].forEach(m =>
+[['Riya Sharma', 'Salesperson', 'Sales'], ['Karan Mehta', 'Salesperson', 'Sales'], ['Dev', 'Service Team', 'Graphic designer'], ['Neha', 'Service Team', 'Video editor'], ['Pooja', 'Telecaller', 'Telecaller']].forEach(m =>
   call('create', { table: 'Team', record: { name: m[0], role: m[1], job: m[2] } }));
-const keys = { admin: KEY, sales: call('create_key', { member_id: 'TM-002' }).key, service: call('create_key', { member_id: 'TM-004' }).key };
+const keys = { admin: KEY, sales: call('create_key', { member_id: 'TM-002' }).key, service: call('create_key', { member_id: 'TM-004' }).key, tele: call('create_key', { member_id: 'TM-006' }).key };
 fs.writeFileSync(__dirname + '/shots/keys.json', JSON.stringify(keys));
 
 const clients = [
@@ -69,6 +69,12 @@ call('create', { table: 'Tasks', record: { client_id: 'CL-004', type: 'Video sho
 
 call('create', { table: 'Reminders', record: { client_id: 'CL-004', text: 'Ask Swaraj for January offer details', due_date: t } });
 call('create', { table: 'Reminders', record: { client_id: 'CL-002', text: 'Share Crown shoot moodboard', due_date: d(2) } });
+
+[['Pink City Dental', 0, '11:00', 'TM-001', 'Meta ads'], ['Aravali Resorts', 0, '16:30', 'TM-002', 'Video reels'], ['Marwar Homes', 1, '12:00', 'TM-001', 'Organic branding'],
+ ['Sanganer Prints', 1, '15:00', 'TM-001', ''], ['Hawa Cafe', 1, '17:30', 'TM-001', ''], ['Kota Classes', 1, '18:30', 'TM-003', ''], ['Amer Jewels', -3, '13:00', 'TM-001', 'Graphics'], ['Ajmer Motors', -5, '10:30', 'TM-002', '']].forEach(x =>
+  call('create', { table: 'Meetings', record: { name: x[0], date: d(x[1]), time: x[2], salesperson: x[3], interest: x[4], phone: '9811100000', contact_name: 'Mr. Jain', place: 'MI Road, Jaipur' } }));
+call('update', { table: 'Meetings', id: 'MT-0007', changes: { status: 'Follow-up', outcome: 'Wants a quote for 12 posts' } });
+call('update', { table: 'Meetings', id: 'MT-0008', changes: { status: 'No-show' } });
 
 // Salesperson requests waiting for approval
 call('create', { table: 'Clients', record: { name: 'Shree Jewellers', phone: '9800000007', city: 'Jaipur', industry: 'Retail' } }, keys.sales);

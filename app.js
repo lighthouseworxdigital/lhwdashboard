@@ -37,6 +37,7 @@
     tasks: IC('<path d="M9 6h11M9 12h11M9 18h11"/><path d="m3.5 6 1.5 1.5L7.5 5M3.5 12l1.5 1.5L7.5 11M3.5 18l1.5 1.5L7.5 17"/>'),
     costs: IC('<path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/>'),
     calendar: IC('<rect x="3.5" y="5" width="17" height="15" rx="2.5"/><path d="M3.5 10h17M8 3v4M16 3v4"/>'),
+    meetings: IC('<rect x="3.5" y="5" width="17" height="15" rx="2.5"/><path d="M3.5 10h17M8 3v4M16 3v4"/><path d="M12 12.5v3l2 1"/>'),
     approvals: IC('<path d="M9 12.5 11 14.5 15.5 10"/><path d="M12 3 4.5 6v5.5c0 4.4 3.1 8 7.5 9.5 4.4-1.5 7.5-5.1 7.5-9.5V6z"/>'),
     reminders: IC('<path d="M6 16V11a6 6 0 1 1 12 0v5l1.5 2h-15z"/><path d="M10 20.5a2 2 0 0 0 4 0"/>'),
     team: IC('<circle cx="12" cy="8" r="3.5"/><path d="M5 20c.8-3.6 3.6-5.5 7-5.5s6.2 1.9 7 5.5"/>'),
@@ -83,6 +84,7 @@
   function role() { return S.me ? S.me.role : ''; }
   function isAdmin() { return role() === 'Admin'; }
   function isSales() { return role() === 'Salesperson'; }
+  function isTele() { return role() === 'Telecaller'; }
   function seesMoney() { return isAdmin() || isSales(); }
 
   function toast(msg) {
@@ -95,7 +97,7 @@
 
   /* ---------- data link ---------- */
   var CACHE = 'lwx2_c_';
-  var READS = { start: 1, whoami: 1, meta: 1, list: 1, get: 1, dashboard: 1, clients: 1, client: 1, fees: 1, tasks: 1, costs: 1, calendar: 1, summary: 1, approvals: 1, list_keys: 1, log: 1 };
+  var READS = { start: 1, whoami: 1, meta: 1, list: 1, get: 1, dashboard: 1, clients: 1, client: 1, fees: 1, tasks: 1, costs: 1, calendar: 1, summary: 1, meetings: 1, approvals: 1, list_keys: 1, log: 1 };
   function forgetData() { Object.keys(localStorage).forEach(function (k) { if (k.indexOf(CACHE) === 0) localStorage.removeItem(k); }); S.start = null; }
   // The last answer to this call, unless something was saved since.
   function kept(action, params) {
@@ -158,7 +160,7 @@
   // Client and team names. Fetched again only when asked (after a change) or once they are 10 minutes old.
   function loadMaps(fresh) {
     if (!fresh && Date.now() - (S.maps.ready || 0) < 6e5) return Promise.resolve();
-    return Promise.all([api('list', { table: 'Clients' }, { cache: true }), api('list', { table: 'Team' }, { cache: true })]).then(function (r) { setMaps(r[0].rows, r[1].rows); });
+    return Promise.all([isTele() ? { rows: [] } : api('list', { table: 'Clients' }, { cache: true }), api('list', { table: 'Team' }, { cache: true })]).then(function (r) { setMaps(r[0].rows, r[1].rows); });
   }
 
   /* ---------- sign in ---------- */
@@ -185,24 +187,22 @@
   /* ---------- shell ---------- */
   // [route, label, on the phone bar?]
   function screens() {
-    if (isAdmin()) return [['home', 'Home', 1], ['clients', 'Clients', 1], ['fees', 'Fees', 1], ['tasks', 'Tasks', 1], ['costs', 'Costs'], ['calendar', 'Calendar'], ['approvals', 'Approvals'], ['reminders', 'Reminders'], ['team', 'Team']];
-    if (isSales()) return [['home', 'Home', 1], ['clients', 'Clients', 1], ['fees', 'Fees', 1], ['tasks', 'Tasks', 1], ['calendar', 'Calendar'], ['approvals', 'My requests'], ['reminders', 'Reminders']];
+    if (isAdmin()) return [['home', 'Home', 1], ['clients', 'Clients', 1], ['fees', 'Fees', 1], ['tasks', 'Tasks', 1], ['meetings', 'Meetings', 1], ['costs', 'Costs'], ['calendar', 'Calendar'], ['approvals', 'Approvals'], ['reminders', 'Reminders'], ['team', 'Team']];
+    if (isSales()) return [['home', 'Home', 1], ['clients', 'Clients', 1], ['fees', 'Fees', 1], ['tasks', 'Tasks', 1], ['meetings', 'Meetings', 1], ['calendar', 'Calendar'], ['approvals', 'My requests'], ['reminders', 'Reminders']];
+    if (isTele()) return [['meetings', 'Meetings', 1]];
     return [['home', 'Home', 1], ['tasks', 'Tasks', 1], ['reminders', 'Reminders', 1]];
   }
 
   function renderTabs() {
     var nav = clear($('tabs')), cur = S.route.split('/')[0], list = screens();
-    var hasMore = list.some(function (t) { return !t[2]; });
     list.forEach(function (t) {
       var badge = t[0] === 'approvals' && S.pending ? h('b', { class: 'badge' }, String(S.pending)) : '';
       nav.appendChild(h('button', { class: t[2] ? 'primary-tab' : 'side-only', 'aria-current': cur === t[0] ? 'page' : null, onclick: function () { go(t[0]); } },
         h('span', { class: 'ti', html: ICON[t[0]] }), h('span', { class: 'tl' }, t[1]), badge));
     });
-    if (hasMore) {
-      var inMore = list.some(function (t) { return !t[2] && t[0] === cur; }) || cur === 'more';
-      nav.appendChild(h('button', { class: 'phone-only', 'aria-current': inMore ? 'page' : null, onclick: function () { go('more'); } },
-        h('span', { class: 'ti', html: ICON.more }), h('span', { class: 'tl' }, 'More'), S.pending && isAdmin() ? h('b', { class: 'badge' }, String(S.pending)) : ''));
-    }
+    var inMore = list.some(function (t) { return !t[2] && t[0] === cur; }) || cur === 'more';
+    nav.appendChild(h('button', { class: 'phone-only', 'aria-current': inMore ? 'page' : null, onclick: function () { go('more'); } },
+      h('span', { class: 'ti', html: ICON.more }), h('span', { class: 'tl' }, 'More'), S.pending && isAdmin() ? h('b', { class: 'badge' }, String(S.pending)) : ''));
     $('who').textContent = S.me.name + ' \u00b7 ' + S.me.role;
     $('who').onclick = function () { go('more'); }; $('who').title = 'Your account and sign out';
   }
@@ -228,11 +228,11 @@
     S.route = (location.hash || '#home').slice(1);
     var parts = S.route.split('/'), v = $('view');
     var allowed = screens().map(function (t) { return t[0]; }).concat(['more']);
-    if (allowed.indexOf(parts[0]) < 0) { go('home'); return; }
+    if (allowed.indexOf(parts[0]) < 0) { go(allowed[0]); return; }
     renderTabs();
     S.turn = (S.turn || 0) + 1;
     if (S.drawn !== S.route) window.scrollTo(0, 0);
-    var views = { home: viewHome, clients: viewClients, fees: viewFees, tasks: viewTasks, costs: viewCosts, calendar: viewCalendar,
+    var views = { home: viewHome, clients: viewClients, fees: viewFees, tasks: viewTasks, costs: viewCosts, calendar: viewCalendar, meetings: viewMeetings,
       approvals: viewApprovals, reminders: viewReminders, team: viewTeam, more: viewMore };
     views[parts[0]](v, parts.slice(1));
     S.drawn = S.route;
@@ -766,8 +766,9 @@
     } };
   }
 
-  function clientForm() {
-    var I = {};
+  // from: { meeting, outcome } when a meeting is being closed into this client
+  function clientForm(from) {
+    var I = {}, mt = from && from.meeting, made = null;
     I.name = h('input', { type: 'text', placeholder: 'e.g. Ruheen Developers' });
     I.phone = h('input', { type: 'tel', inputmode: 'tel', placeholder: '98xxxxxxxx' });
     I.contact_name = h('input', { type: 'text' });
@@ -780,27 +781,31 @@
         if (r[0].name && r[0].name[0]) { if (!I.contact_name.value) I.contact_name.value = r[0].name[0]; if (!I.name.value) I.name.value = r[0].name[0]; }
       }).catch(function () { });
     } }, 'Pick from contacts') : '';
-    if (isAdmin()) I.salesperson = h('select', {}, h('option', { value: '' }, 'Choose'), Object.keys(S.maps.Team).filter(function (k) { return S.maps.Team[k].role !== 'Service Team'; }).map(function (k) { return h('option', { value: k }, S.maps.Team[k].name); }));
+    if (isAdmin()) I.salesperson = h('select', {}, h('option', { value: '' }, 'Choose'), Object.keys(S.maps.Team).filter(function (k) { return S.maps.Team[k].role === 'Admin' || S.maps.Team[k].role === 'Salesperson'; }).map(function (k) { return h('option', { value: k }, S.maps.Team[k].name); }));
+    if (mt) ['name', 'phone', 'contact_name', 'city', 'salesperson'].forEach(function (k) { if (I[k]) I[k].value = mt[k] || ''; });
     var blocks = [], wrap = h('div', {});
     var addBlock = function () { var b = serviceBlock(blocks.length + 1, blocks.length ? function () { blocks.splice(blocks.indexOf(b), 1); } : null); blocks.push(b); wrap.appendChild(b.el); };
     addBlock();
     var save = h('button', { class: 'btn primary', onclick: function () {
       if (!I.name.value.trim()) { toast('Add the client name'); I.name.focus(); return; }
-      var svcs = blocks.map(function (b) { return b.read(); }).filter(function (s) { return s.service || s.amount_inr; });
+      var svcs = blocks.map(function (b) { var s = b.read(); s._block = b; return s; }).filter(function (s) { return s.service || s.amount_inr; });
       for (var i = 0; i < svcs.length; i++) if (!svcs[i].service || !(Number(svcs[i].amount_inr) > 0)) { toast('Each service needs a service picked and a fee'); return; }
       for (var j = 0; j < svcs.length; j++) { var o = svcs[j].opening; if (o.status === 'Collected' && Number(o.amount_collected) > Number(svcs[j].amount_inr)) { toast('Amount collected is more than the fee for ' + svcs[j].service); return; } }
       if (!svcs.length && !confirm('Save ' + I.name.value.trim() + ' without a service?\n\nNo billing, payments or tasks are created until a service is added. Pick a service and fee in the form to set them up now.')) return;
       var rec = { name: I.name.value.trim(), phone: I.phone.value.trim(), contact_name: I.contact_name.value.trim(), city: I.city.value.trim(), industry: I.industry.value.trim() };
       if (I.salesperson && I.salesperson.value) rec.salesperson = I.salesperson.value;
       save.disabled = true; save.textContent = 'Saving\u2026';
-      api('create', { table: 'Clients', record: rec }).then(function (c) {
-        return svcs.reduce(function (p, s) { s.client_id = c.client_id; return p.then(function () { var op = s.opening; delete s.opening; return api('create', { table: 'Services', record: s, opening: op }); }); }, Promise.resolve()).then(function () { return c; });
+      // if a service fails to save, trying again must not add the client twice
+      (made ? Promise.resolve(made) : mt ? api('close_meeting', { meeting_id: mt.meeting_id, record: rec, outcome: from.outcome }) : api('create', { table: 'Clients', record: rec })).then(function (c) {
+        made = c;
+        return svcs.reduce(function (p, s) { s.client_id = c.client_id; return p.then(function () { var op = s.opening, blk = s._block; delete s.opening; delete s._block; return api('create', { table: 'Services', record: s, opening: op }).then(function () { blocks.splice(blocks.indexOf(blk), 1); blk.el.remove(); }); }); }, Promise.resolve()).then(function () { return c; });
       }).then(function (c) {
         closeSheet(); toast(c.pending_approval ? 'Sent to an Admin for approval' : 'Added ' + c.name);
         loadMaps(true).then(function () { go('clients/' + c.client_id); });
       }).catch(function (e) { save.disabled = false; save.textContent = 'Save client'; toast(e.message); });
     } }, 'Save client');
-    openSheet('New client', [
+    openSheet(mt ? 'New client from meeting' : 'New client', [
+      mt ? h('p', { class: 'muted small' }, 'Check the details and add the services they agreed to. The meeting is marked Closed when you save.') : '',
       h('div', { class: 'form-step' }, 'Client'),
       fieldWrap('Client or brand name', I.name),
       h('div', { class: 'two-col' }, h('div', { class: 'field' }, h('span', {}, 'Phone'), h('div', { class: 'with-btn' }, I.phone, pick)), fieldWrap('Contact person', I.contact_name)),
@@ -1054,6 +1059,156 @@
     });
   }
 
+  /* ---------- Meetings: the booking calendar ---------- */
+  function clock(t) { if (!t) return ''; var hr = +t.slice(0, 2); return (hr % 12 || 12) + ':' + t.slice(3, 5) + (hr < 12 ? ' am' : ' pm'); }
+  function endTime(t, mins) { var n = Math.min(+t.slice(0, 2) * 60 + +t.slice(3, 5) + (Number(mins) || 0), 1439); return ('0' + Math.floor(n / 60)).slice(-2) + ':' + ('0' + n % 60).slice(-2); }
+  function fullDay(iso) { return new Date(iso + 'T12:00:00Z').toLocaleDateString('en-IN', { weekday: 'long', day: 'numeric', month: 'long', timeZone: 'UTC' }); }
+  function takers() { return (S.meta.team || []).filter(function (m) { return m.role === 'Admin' || m.role === 'Salesperson'; }); }
+  function runsMeeting(m) { return isAdmin() || (isSales() && m.salesperson === S.me.member_id); }
+
+  function viewMeetings(v) {
+    var m = sessionStorage.getItem('lwx_mm') || todayIso().slice(0, 7);
+    var pick = function (day) { sessionStorage.setItem('lwx_md', day); sessionStorage.setItem('lwx_mm', day.slice(0, 7)); };
+    setTop('Meetings', [addBtn('Book meeting', function () { meetingForm({ date: chosen() < todayIso() ? todayIso() : chosen() }); })],
+      isTele() ? 'Book a meeting, or check who is free.' : isAdmin() ? 'Everyone\'s meetings. Close one to add the client.' : 'Your meetings. Close one to add the client.');
+    var chosen = function () {
+      var d = sessionStorage.getItem('lwx_md') || todayIso();
+      return d.slice(0, 7) === m ? d : m === todayIso().slice(0, 7) ? todayIso() : m + '-01';
+    };
+    screen(v, 'meetings', { month: m }, function (d) {
+      clear(v);
+      var who = isSales() ? '' : sessionStorage.getItem('lwx_mw') || '', people = takers(), t = todayIso(), sel = chosen();
+      if (who && !people.some(function (p) { return p.member_id === who; })) who = '';
+      var rows = d.rows.filter(function (x) { return !who || x.salesperson === who; }), byDay = {};
+      rows.forEach(function (x) { (byDay[x.date] = byDay[x.date] || []).push(x); });
+      var move = function (x) { sessionStorage.setItem('lwx_mm', x); render(); };
+      var bar = h('div', { class: 'toolbar' }, monthPicker(m, move), h('button', { class: 'btn small', onclick: function () { pick(todayIso()); render(); } }, 'Today'));
+      if (!isSales() && people.length > 1) {
+        var ws = h('select', { 'aria-label': 'Whose meetings', class: who ? 'on' : null, onchange: function () { sessionStorage.setItem('lwx_mw', ws.value); render(); } },
+          h('option', { value: '' }, 'Everyone'), people.map(function (p) { return h('option', { value: p.member_id }, p.name); }));
+        ws.value = who; bar.appendChild(ws);
+      }
+      v.appendChild(bar);
+
+      var grid = h('div', { class: 'mt-grid' }, ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'].map(function (x) { return h('div', { class: 'mt-dow' }, x); }));
+      var agenda = h('div', { id: 'agenda' });
+      var last = addMonthsIso(m + '-01', 1);
+      for (var i = 0; i < 42; i++) (function (day) {
+        if (i % 7 === 0 && day >= last) { i = 42; return; }
+        var items = byDay[day] || [], on = items.filter(function (x) { return x.status === 'Scheduled'; }).length;
+        grid.appendChild(h('button', { class: 'mt-day' + (day.slice(0, 7) !== m ? ' out' : '') + (day === t ? ' today' : ''), 'data-day': day, 'aria-pressed': day === sel ? 'true' : 'false',
+          'aria-label': fullDay(day) + ', ' + items.length + ' meeting' + (items.length === 1 ? '' : 's'), onclick: function () {
+            if (day.slice(0, 7) !== m) { pick(day); render(); return; }
+            pick(day); sel = day;
+            grid.querySelectorAll('.mt-day').forEach(function (b) { b.setAttribute('aria-pressed', b.dataset.day === day ? 'true' : 'false'); });
+            drawDay();
+          } },
+          h('span', { class: 'mt-num' }, String(+day.slice(8))),
+          items.length ? h('span', { class: 'mt-count' + (on ? '' : ' past') }, String(items.length)) : '',
+          h('span', { class: 'mt-chips' }, items.slice(0, 3).map(function (x) { return h('span', { class: 'mt-chip ' + x.status.replace(/\s+/g, '-') }, h('b', {}, clock(x.time).replace(/:00| [ap]m/g, '')), ' ' + x.name); }),
+            items.length > 3 ? h('span', { class: 'mt-more' }, '+' + (items.length - 3) + ' more') : '')));
+      })(addDays(d.from, i));
+      var drawDay = function () {
+        var items = byDay[sel] || [];
+        clear(agenda).appendChild(card(sel === t ? 'Today, ' + nice2(sel) : fullDay(sel), list(items.map(function (x) { return meetingRow(x, !isSales() && people.length > 1); }), 'No meetings.'),
+          sel >= t || !isTele() ? h('button', { class: 'btn small', onclick: function () { meetingForm({ date: sel }); } }, '+ Book') : ''));
+      };
+      v.appendChild(h('div', { class: 'mt-layout' }, h('div', { class: 'card mt-card' }, grid), agenda));
+      drawDay();
+    });
+  }
+  function nice2(iso) { return new Date(iso + 'T12:00:00Z').toLocaleDateString('en-IN', { day: 'numeric', month: 'long', timeZone: 'UTC' }); }
+
+  function meetingRow(x, showWho) {
+    return h('li', { class: 'row tap mt-row', onclick: function () { meetingSheet(x); } },
+      h('div', { class: 'mt-time num' }, clock(x.time), h('span', { class: 'muted tiny' }, 'to ' + clock(endTime(x.time, x.duration_min)))),
+      h('div', { class: 'main' }, h('div', { class: 't' }, x.name), h('div', { class: 's' }, [showWho ? x.salesperson_name : '', x.interest, x.place || x.mode].filter(Boolean).join(' \u00b7 '))),
+      pill(x.status, x.status === 'Closed' ? 'Done' : ''));
+  }
+
+  function meetingSheet(x) {
+    var line = function (k, val) { return val ? h('tr', {}, h('th', {}, k), h('td', {}, val)) : ''; };
+    var link = /^https?:\/\//.test(x.place || '') ? h('a', { href: x.place, target: '_blank', rel: 'noopener' }, x.place) : x.place;
+    var runs = runsMeeting(x), open = x.status !== 'Closed', note = h('textarea', { placeholder: 'What came out of it (optional)' });
+    note.value = x.outcome || '';
+    var buttons = [];
+    var set = function (status, done, then) {
+      buttons.forEach(function (b) { b.disabled = true; });
+      var ch = { status: status }; if (note.value.trim() !== (x.outcome || '')) ch.outcome = note.value.trim();
+      api('update', { table: 'Meetings', id: x.meeting_id, changes: ch }).then(function () { closeSheet(); toast(done); render(); if (then) then(); })
+        .catch(function (e) { buttons.forEach(function (b) { b.disabled = false; }); toast(e.message); });
+    };
+    var btn = function (text, fn, cls) { var b = h('button', { class: 'btn ' + (cls || ''), onclick: fn }, text); buttons.push(b); return b; };
+    var next = function () { meetingForm({ name: x.name, contact_name: x.contact_name, phone: x.phone, city: x.city, interest: x.interest, mode: x.mode, place: x.place, duration_min: x.duration_min, salesperson: x.salesperson, notes: x.outcome || x.notes }, null, 'Next meeting with ' + x.name); };
+    openSheet(x.name, [
+      h('p', { class: 'mt-when' }, h('strong', {}, fullDay(x.date)), h('br'), clock(x.time) + ' to ' + clock(endTime(x.time, x.duration_min)) + ' ', pill(x.status, x.status === 'Closed' ? 'Done' : '')),
+      x.phone ? h('div', { class: 'contact-row' }, h('a', { class: 'btn small', href: 'tel:' + x.phone }, h('span', { html: ICON.phone }), x.phone),
+        h('a', { class: 'btn small', href: waLink(x.phone, 'Hello' + (x.contact_name ? ' ' + x.contact_name : '') + ', this is ' + S.me.name + ' from Lighthouseworx Digital about our meeting on ' + nice2(x.date) + ' at ' + clock(x.time) + '.'), target: '_blank', rel: 'noopener' }, h('span', { html: ICON.chat }), 'WhatsApp')) : '',
+      h('table', { class: 'diff' }, h('tbody', {}, line('With', x.salesperson_name), line('Contact', x.contact_name), line('Interested in', x.interest), line('How', x.mode), line('Where', link), line('City', x.city),
+        line('Notes', x.notes), line('Booked by', x.scheduled_by_name), !runs || !open ? line('Outcome', x.outcome) : '')),
+      !open && x.client_id && (isAdmin() || S.maps.Clients[x.client_id]) ? h('div', { class: 'form-actions' }, h('button', { class: 'btn primary', onclick: function () { closeSheet(); go('clients/' + x.client_id); } }, 'Open client')) : '',
+      runs && open ? [fieldWrap('Outcome', note),
+        btn('Client closed: add to dashboard', function () { clientForm({ meeting: x, outcome: note.value.trim() }); }, 'primary mt-close'),
+        x.status === 'Scheduled' ? h('div', { class: 'mt-outcomes' },
+          btn('Follow-up', function () { x.outcome = note.value.trim(); set('Follow-up', 'Marked for follow-up', next); }), btn('Not interested', function () { set('Not interested', 'Saved'); }),
+          btn('No-show', function () { set('No-show', 'Saved'); }), btn('Cancel meeting', function () { set('Cancelled', 'Meeting cancelled'); }, 'danger'))
+          : h('div', { class: 'mt-outcomes' }, btn('Book next meeting', next), btn('Back to scheduled', function () { set('Scheduled', 'Back to scheduled'); })),
+        x.status === 'Scheduled' ? h('div', { class: 'form-actions' }, btn('Edit or reschedule', function () { meetingForm(x, x); }, 'ghost')) : ''] : '']);
+  }
+
+  // rec: the meeting being edited; without it a new one is booked, starting from preset.
+  function meetingForm(preset, rec, title) {
+    var I = {}, people = takers(), L = S.meta.lists, val = function (k, d) { return preset[k] === undefined || preset[k] === null || preset[k] === '' ? (d || '') : preset[k]; };
+    var text = function (k, ph, type) { I[k] = h('input', { type: type || 'text', placeholder: ph || '' }); I[k].value = val(k); };
+    text('name', 'e.g. Pink City Dental'); text('contact_name'); text('phone', '98xxxxxxxx', 'tel'); text('city', 'Jaipur'); text('interest', 'e.g. Meta ads'); text('place', 'Address or video link');
+    I.date = h('input', { type: 'date', min: isTele() ? todayIso() : null }); I.date.value = val('date', todayIso());
+    I.time = h('input', { type: 'time', step: '300' }); I.time.value = val('time');
+    I.duration_min = h('select', {}, [15, 30, 45, 60, 90, 120, 180].concat([15, 30, 45, 60, 90, 120, 180].indexOf(+val('duration_min', 60)) < 0 ? [+val('duration_min')] : []).map(function (n) { return h('option', { value: n }, n < 60 ? n + ' min' : n / 60 + (n === 60 ? ' hour' : ' hours')); })); I.duration_min.value = val('duration_min', 60);
+    I.mode = h('select', {}, (L.meeting_mode || []).map(function (x) { return h('option', { value: x }, x); })); I.mode.value = val('mode', 'In person');
+    I.notes = h('textarea', { placeholder: 'What they said on the call, budget, best way to reach them' }); I.notes.value = val('notes');
+    I.salesperson = h('select', {}, people.length === 1 ? '' : h('option', { value: '' }, 'Choose'), people.map(function (p) { return h('option', { value: p.member_id }, p.name); }));
+    I.salesperson.value = val('salesperson', sessionStorage.getItem('lwx_mw') || (seesMoney() ? S.me.member_id : people.length === 1 ? people[0].member_id : ''));
+    var busy = h('div', { class: 'mt-busy' }), months = {};
+    // what that person already has on the chosen day
+    var showBusy = function () {
+      var day = I.date.value, sp = isSales() ? S.me.member_id : I.salesperson.value; clear(busy);
+      if (!day || !sp) return;
+      var mm = day.slice(0, 7); months[mm] = months[mm] || api('meetings', { month: mm }, { cache: true });
+      months[mm].then(function (d) {
+        if (day !== I.date.value || (!isSales() && sp !== I.salesperson.value)) return;
+        var taken = d.rows.filter(function (x) { return x.date === day && x.salesperson === sp && x.status === 'Scheduled' && !(rec && x.meeting_id === rec.meeting_id); });
+        add(clear(busy), taken.length ? [h('strong', {}, 'Already booked: '), taken.map(function (x) { return clock(x.time) + ' to ' + clock(endTime(x.time, x.duration_min)); }).join(', ')] : 'Free all day so far.');
+      }).catch(function () { delete months[mm]; });
+    };
+    [I.date, I.salesperson].forEach(function (x) { x.addEventListener('change', showBusy); }); showBusy();
+    var save = h('button', { class: 'btn primary', onclick: function () {
+      if (!I.name.value.trim()) { toast('Who is the meeting with?'); I.name.focus(); return; }
+      if (!I.date.value || !I.time.value) { toast('Pick the date and time'); return; }
+      if (!isSales() && !I.salesperson.value) { toast('Pick who takes the meeting'); return; }
+      var out = {};
+      Object.keys(I).forEach(function (k) {
+        if (k === 'salesperson' && isSales()) return;
+        var x = String(I[k].value).trim(); if (rec ? x !== String(rec[k] === null || rec[k] === undefined ? '' : rec[k]) : x) out[k] = x;
+      });
+      if (rec && !Object.keys(out).length) { closeSheet(); return; }
+      save.disabled = true; save.textContent = 'Saving\u2026';
+      api(rec ? 'update' : 'create', rec ? { table: 'Meetings', id: rec.meeting_id, changes: out } : { table: 'Meetings', record: out }).then(function (r) {
+        closeSheet(); toast((rec ? 'Saved: ' : 'Booked: ') + nice(r.date) + ', ' + clock(r.time));
+        sessionStorage.setItem('lwx_md', r.date); sessionStorage.setItem('lwx_mm', r.date.slice(0, 7)); go('meetings');
+      }).catch(function (e) { save.disabled = false; save.textContent = rec ? 'Save' : 'Book meeting'; months = {}; showBusy(); toast(e.message); });
+    } }, rec ? 'Save' : 'Book meeting');
+    openSheet(title || (rec ? 'Edit meeting' : 'Book a meeting'), [
+      fieldWrap('Business or person', I.name),
+      h('div', { class: 'two-col' }, fieldWrap('Phone', I.phone), fieldWrap('Contact person', I.contact_name)),
+      isSales() ? '' : fieldWrap('Who takes the meeting', I.salesperson),
+      h('div', { class: 'two-col' }, fieldWrap('Date', I.date), h('div', { class: 'two-col tight' }, fieldWrap('Time', I.time), fieldWrap('Length', I.duration_min))),
+      busy,
+      h('div', { class: 'two-col' }, fieldWrap('How', I.mode), fieldWrap('Where', I.place)),
+      h('div', { class: 'two-col' }, fieldWrap('Interested in', I.interest), fieldWrap('City', I.city)),
+      fieldWrap('Notes', I.notes),
+      h('div', { class: 'form-actions' }, h('button', { class: 'btn', onclick: closeSheet }, 'Cancel'), save)]);
+  }
+
   /* ---------- Approvals ---------- */
   function viewApprovals(v) {
     setTop(isAdmin() ? 'Approvals' : 'My requests', [], isAdmin() ? 'Changes from salespeople wait here for you.' : 'Your changes, and what an Admin decided.');
@@ -1119,7 +1274,7 @@
       v.classList.remove('busy');
       var keys = r[1]; clear(v);
       var members = Object.keys(S.maps.Team).map(function (k) { return S.maps.Team[k]; });
-      var roleNote = { Admin: 'Sees and changes everything', Salesperson: 'Own clients only; changes need approval', 'Service Team': 'Tasks only, no money; marks delivered' };
+      var roleNote = { Admin: 'Sees and changes everything', Salesperson: 'Own clients and meetings; client changes need approval', Telecaller: 'Books meetings and sees the meeting calendar only', 'Service Team': 'Tasks only, no money; marks delivered' };
       v.appendChild(h('div', { class: 'grid two' },
         card('People', list(members.map(function (m) {
           var n = keys.filter(function (k) { return k.member_id === m.member_id; }).length;
@@ -1212,9 +1367,9 @@
     var t = name.replace(/_id$/, '').replace(/_inr$/, ' (\u20b9)').replace(/_qty$/, '').replace(/_/g, ' ');
     return t.charAt(0).toUpperCase() + t.slice(1);
   }
-  var HIDE_FIELDS = { approval: 1, billing_id: 1, received_inr: 1 };
-  var DELETABLE = { Clients: 1, Services: 1, Payments: 1, Tasks: 1, Reminders: 1, Costs: 1, 'Cost rates': 1, 'Billing periods': 1 };
-  var ARCHIVABLE = { Clients: 1, Tasks: 1, Reminders: 1, Team: 1, 'Billing periods': 1 };
+  var HIDE_FIELDS = { scheduled_by: 1, approval: 1, billing_id: 1, received_inr: 1 };
+  var DELETABLE = { Clients: 1, Services: 1, Payments: 1, Tasks: 1, Reminders: 1, Costs: 1, 'Cost rates': 1, 'Billing periods': 1, Meetings: 1 };
+  var ARCHIVABLE = { Clients: 1, Meetings: 1, Tasks: 1, Reminders: 1, Team: 1, 'Billing periods': 1 };
 
   function editRecord(table, rec, after, preset) {
     var spec = S.meta.tables[table];
@@ -1224,16 +1379,18 @@
     var fields = spec.columns.filter(function (c) {
       if (c[0] === idCol || HIDE_FIELDS[c[0]]) return false;
       if (table === 'Clients' && c[0] === 'salesperson' && !isAdmin()) return false;
+      if (table === 'Meetings' && c[0] === 'client_id') return false;
       // ending and restarting have their own buttons, which also settle the billing periods
       if (table === 'Services' && !isNew && (c[0] === 'end_date' || (c[0] === 'status' && rec.status === 'Ended'))) return false;
       return true;
     }).map(function (c) {
       var name = c[0], typ = c[1], el;
-      if (typ.indexOf('list:') === 0) el = h('select', {}, h('option', { value: '' }, '\u2013'), S.meta.lists[typ.slice(5)].filter(function (o) { return !(table === 'Services' && name === 'status' && o === 'Ended'); }).map(function (o) { return h('option', { value: o }, o); }));
+      if (typ.indexOf('list:') === 0) el = h('select', {}, h('option', { value: '' }, '\u2013'), S.meta.lists[typ.slice(5)].filter(function (o) { return !(name === 'status' && (table === 'Services' && o === 'Ended' || table === 'Meetings' && o === 'Closed' && data.status !== 'Closed')); }).map(function (o) { return h('option', { value: o }, o); }));
       else if (typ === 'ref:Clients' || typ === 'ref:Team') {
         var map = S.maps[typ.slice(4)];
         el = h('select', {}, h('option', { value: '' }, '\u2013'), Object.keys(map).map(function (k) { return [k, map[k].name]; }).sort(function (a, b) { return String(a[1]).localeCompare(String(b[1])); }).map(function (o) { return h('option', { value: o[0] }, o[1]); }));
       } else if (typ === 'date') el = h('input', { type: 'date' });
+      else if (typ === 'time') el = h('input', { type: 'time' });
       else if (typ === 'number') el = h('input', { type: 'number', inputmode: 'numeric', step: '1' });
       else if (name === 'notes' || name === 'text') el = h('textarea', {});
       else el = h('input', { type: name === 'phone' ? 'tel' : name === 'email' ? 'email' : name === 'link' ? 'url' : 'text' });

@@ -11,7 +11,11 @@ function briefText_(actor) {
     if (s.renewals.length) { L.push(''); L.push('Due in the next 7 days:'); s.renewals.slice(0, 10).forEach(function (b) { L.push(fee(b)); }); }
     if (s.approvals_pending) { L.push(''); L.push(s.approvals_pending + ' change request' + (s.approvals_pending === 1 ? '' : 's') + (isAdmin_(actor) ? ' waiting for your approval.' : ' waiting for an Admin.')); }
   }
-  L.push(''); L.push(s.overdue_tasks.length ? 'Delivery overdue (' + s.overdue_tasks.length + '):' : 'No delivery overdue.');
+  if (s.meetings_today && (s.meetings_today.length || isTele_(actor))) {
+    L.push(''); L.push(s.meetings_today.length ? 'Meetings today:' : 'No meetings today.');
+    s.meetings_today.forEach(function (r) { L.push('- ' + r.time + ' ' + r.name + (r.place ? ', ' + r.place : '') + ' [' + r.meeting_id + ']'); });
+  }
+  if (!isTele_(actor)) { L.push(''); L.push(s.overdue_tasks.length ? 'Delivery overdue (' + s.overdue_tasks.length + '):' : 'No delivery overdue.'); }
   s.overdue_tasks.slice(0, 10).forEach(function (d) { L.push(tk(d)); });
   if (s.tasks_due_this_week.length) { L.push(''); L.push('Due this week:'); s.tasks_due_this_week.slice(0, 10).forEach(function (d) { L.push(tk(d)); }); }
   if (s.reminders.length) { L.push(''); L.push('Reminders:'); s.reminders.forEach(function (r) { L.push('- ' + r.text + ', ' + r.due_date + ' [' + r.reminder_id + ']'); }); }
@@ -43,7 +47,7 @@ function dailyJob() {
   readRows_('Team').filter(function (m) { return m.active === 'Yes' && m.telegram_id && m.kind !== 'Agent'; }).forEach(function (m) {
     try {
       var actor = actorFromMember_(m), s = apiSummary_(actor, {});
-      var quiet = !s.overdue_tasks.length && !s.tasks_due_this_week.length && !s.reminders.length && !(s.renewals || []).length && !(s.overdue_fees || []).length && !s.approvals_pending;
+      var quiet = !s.overdue_tasks.length && !s.tasks_due_this_week.length && !s.reminders.length && !(s.renewals || []).length && !(s.overdue_fees || []).length && !s.approvals_pending && !(s.meetings_today || []).length;
       if (quiet && !isAdmin_(actor)) return;
       tgSend_(m.telegram_id, briefText_(actor), briefButtons_(actor));
       if (isAdmin_(actor) && monday) weeklySummary_(m.telegram_id, actor, t);

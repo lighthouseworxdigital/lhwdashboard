@@ -309,6 +309,8 @@ function apiSummary_(actor, p) {
       return (r.status === 'Open' || r.status === 'Snoozed') && r.due_date && r.due_date <= week && (isAdmin_(actor) || r.owner === actor.member_id);
     }).map(function (r) { var o = clean_(r); o.client_name = (D.vis[r.client_id] || {}).name || ''; return o; })
   };
+  if (canRead_(actor, 'Meetings')) out.meetings_today = readRows_('Meetings').filter(function (r) { return r.date === t && r.status === 'Scheduled' && meetingVisible_(actor, r); })
+    .sort(function (a, b) { return a.time.localeCompare(b.time); }).map(function (r) { return viewOf_(actor, 'Meetings', r); });
   if (seesMoney_(actor)) {
     var open = openBilling_(D).map(function (b) { return billingView_(D, b); });
     out.renewals = open.filter(function (b) { return b.due_date >= t && b.due_date <= week; });

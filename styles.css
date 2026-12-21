@@ -46,9 +46,9 @@ body.signed-out #nav, body.signed-out #top { display: none; }
 .badge.static { position: static; margin-right: 6px; }
 #main { padding: 0 16px calc(var(--tabbar) + 28px + env(safe-area-inset-bottom)); max-width: 1240px; margin: 0 auto; }
 #top { position: sticky; top: 0; z-index: 10; background: var(--bg); display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: calc(12px + env(safe-area-inset-top)) 0 12px; }
-.top-left { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.top-left { min-width: 0; }
 .top-left > div { min-width: 0; }
-.top-mark { width: 34px; height: 34px; border-radius: 9px; flex: none; }
+.top-logo { width: 104px; height: auto; display: block; margin: 0 0 8px; }
 #title { font-size: 22px; line-height: 1.2; margin: 0; font-weight: 700; letter-spacing: -.01em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #subtitle { margin: 2px 0 0; color: var(--muted); font-size: 13px; }
 #subtitle:empty { display: none; }
@@ -68,7 +68,7 @@ body.signed-out #nav, body.signed-out #top { display: none; }
   .badge { position: static; margin-left: auto; }
   #main { margin-left: 240px; padding: 0 32px 48px; }
   #top { padding-top: 26px; }
-  .top-mark { display: none; }
+  .top-logo { display: none; }
   #title { font-size: 28px; }
 }
 
@@ -279,7 +279,7 @@ body.sheet-open { overflow: hidden; }
 .signin-logo { width: 220px; max-width: 70%; height: auto; }
 .signin-sub { color: var(--muted); margin: 10px 0 22px; }
 .signin-card { padding: 22px; text-align: left; border-top: 4px solid var(--yellow); }
-@media (prefers-color-scheme: dark) { .signin-logo { content: url(logo-dark.svg); } }
+@media (prefers-color-scheme: dark) { .signin-logo, .top-logo { content: url(logo-dark.svg); } }
 
 .skeleton { height: 56px; margin: 8px 0; border-radius: 12px; background: linear-gradient(90deg, var(--surface-2), var(--line), var(--surface-2)); background-size: 200% 100%; animation: sh 1.2s infinite linear; }
 .tile-sk { height: 84px; margin: 0; }
@@ -292,3 +292,9 @@ body.sheet-open { overflow: hidden; }
 
 .svc-end { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 6px; }
 .row:has(.svc-end) .main .s { white-space: normal; }
+
+/* a screen reloading in place, and data being checked in the background */
+#view.busy { opacity: .55; pointer-events: none; transition: opacity .15s; }
+@keyframes sync-turn { to { transform: rotate(360deg); } }
+.syncing #top-actions [aria-label="Refresh"] svg { animation: sync-turn 1s linear infinite; }
+@media (prefers-reduced-motion: reduce) { .syncing #top-actions [aria-label="Refresh"] svg { animation: none; opacity: .4; } }

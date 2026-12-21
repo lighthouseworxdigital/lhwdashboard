@@ -174,8 +174,14 @@ function ensureTabs_() {
 // costs, cost rates, change requests and the unused v1 tabs) and restarts all IDs at 001.
 // Keeps Team (so access keys still work) and the Change log (the history of edits).
 // Run from the Apps Script editor. It cannot be undone, apart from the nightly backup.
+// Refuses while there are clients, unless the Script Property ALLOW_FRESH_START is set to yes (used once).
 var KEEP_ON_FRESH_START = { 'Team': 1, 'Change log': 1 };
 function freshStart() {
+  var n = readRows_('Clients').length;
+  if (n && props_().getProperty('ALLOW_FRESH_START') !== 'yes') {
+    throw new Error('Stopped: ' + n + ' client(s) would be erased. If you really want that, add the Script Property ALLOW_FRESH_START = yes and run it again.');
+  }
+  props_().deleteProperty('ALLOW_FRESH_START');
   withLock_(function () {
     var books = { Operations: SpreadsheetApp.openById(prop_('OPS_ID')), Finance: SpreadsheetApp.openById(prop_('FIN_ID')) };
     var clear = function (ss, name) {

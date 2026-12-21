@@ -807,14 +807,15 @@ function allTables_() {
 }
 function isFinance_(table) { return tableSpec_(table).book === 'Finance'; }
 
-var BOOK_CACHE_ = {}, ROW_CACHE_ = {}, HEAD_OK_ = {};
+var BOOK_CACHE_ = {}, SHEET_CACHE_ = {}, ROW_CACHE_ = {}, HEAD_OK_ = {}, LOG_LAST_ = 0;
 function sheet_(table) {
+  if (SHEET_CACHE_[table]) return SHEET_CACHE_[table];
   var ts = tableSpec_(table);
   var id = ts.book === 'Finance' ? prop_('FIN_ID') : prop_('OPS_ID');
   if (!BOOK_CACHE_[id]) BOOK_CACHE_[id] = SpreadsheetApp.openById(id);
   var sh = BOOK_CACHE_[id].getSheetByName(table);
   if (!sh) fail_('missing_tab', 'Tab "' + table + '" is missing from the ' + ts.book + ' sheet');
-  return sh;
+  return SHEET_CACHE_[table] = sh;
 }
 
 /* ---------- rows ---------- */
@@ -826,7 +827,7 @@ function readRows_(table) {
   var sh = sheet_(table);
   var last = sh.getLastRow();
   var cols = ts.spec.columns;
-  if (last < 2) return [];
+  if (last < 2) { ROW_CACHE_[table] = []; return []; }
   var vals = sh.getRange(2, 1, last - 1, cols.length).getDisplayValues();
   var rows = [];
   for (var i = 0; i < vals.length; i++) {
@@ -907,19 +908,33 @@ function writeRow_(table, rowNum, rec) {
   if (range.clearDataValidations) range.clearDataValidations();
   range.setValues([line]);
   // columns added to the end of the schema get their heading without a new setup run
-  if (!HEAD_OK_[table]) {
+  if (!HEAD_OK_[table] && props_().getProperty('head_' + table) !== String(line.length)) {
     var headRange = sh.getRange(1, 1, 1, line.length), names = spec.columns.map(function (c) { return c[0]; }), head = headRange.getDisplayValues()[0];
     if (head[0] === names[0] && head.every(function (x, i) { return !x || x === names[i]; }) && head.join('|') !== names.join('|')) headRange.setValues([names]);
-    HEAD_OK_[table] = 1;
+    props_().setProperty('head_' + table, String(line.length));
   }
-  delete ROW_CACHE_[table];
+  HEAD_OK_[table] = 1;
+  cacheRow_(table, rowNum, line);
+}
+
+// Keeps the rows already read in step with a write, so the tab is not read again after every change.
+// Values are stored the way the sheet shows them.
+function cacheRow_(table, rowNum, line) {
+  var rows = ROW_CACHE_[table];
+  if (!rows) return;
+  var r = { _row: rowNum };
+  tableSpec_(table).spec.columns.forEach(function (c, i) {
+    r[c[0]] = c[1] === 'number' ? (line[i] === '' ? null : Math.round(Number(line[i]))) : String(line[i]);
+  });
+  for (var i = 0; i < rows.length; i++) if (rows[i]._row === rowNum) { rows[i] = r; return; }
+  rows.push(r);
 }
 
 /* ---------- change log ---------- */
 
 function log_(actor, channel, action, table, id, before, after) {
   var sh = sheet_('Change log');
-  var n = Math.max(sh.getLastRow(), 1);
+  var n = LOG_LAST_ || Math.max(sh.getLastRow(), 1);
   var logId = 'LG-' + ('00000' + n).slice(-6);
   // the Change log sits in the team-visible Operations sheet, so money records are logged without their values
   var hide = isFinance_(table);
@@ -928,6 +943,7 @@ function log_(actor, channel, action, table, id, before, after) {
   var r = sh.getRange(n + 1, 1, 1, line.length);
   r.setNumberFormat('@');
   r.setValues([line]);
+  LOG_LAST_ = n + 1;
   delete ROW_CACHE_['Change log'];
 }
 
@@ -1063,7 +1079,11 @@ function apiGet_(actor, p) {
 function withLock_(fn) {
   var lock = LockService.getScriptLock();
   if (!lock.tryLock(20000)) fail_('busy', 'Another change is being saved, try again in a moment');
-  try { return fn(); } finally { lock.releaseLock(); }
+  // rows read before the lock may be out of date; who is calling is already settled, so Team stays
+  for (var t in ROW_CACHE_) if (t !== 'Team') delete ROW_CACHE_[t];
+  LOG_LAST_ = 0;
+  // flush before letting go, so the next change sees everything written here
+  try { return fn(); } finally { LOG_LAST_ = 0; SpreadsheetApp.flush(); lock.releaseLock(); }
 }
 
 // Builds and checks a new record without saving it.
@@ -1532,15 +1552,6 @@ function runRules_(t) {
 
 function serviceMonthly_(s) { return Math.round((Number(s.amount_inr) || 0) / monthsIn_(s.contract_type)); }
 
-function monthlyValues_() {
-  var out = {};
-  readRows_('Services').forEach(function (s) {
-    if (s.status !== 'Active') return;
-    out[s.client_id] = (out[s.client_id] || 0) + serviceMonthly_(s);
-  });
-  return out;
-}
-
 function isAnchor_(monthly) { return (Number(monthly) || 0) >= ANCHOR_MONTHLY_INR; }
 
 /* ---------- costs ---------- */
@@ -1864,15 +1875,26 @@ function data_(actor) {
 }
 
 function billingView_(D, b) {
-  var c = D.vis[b.client_id] || {}, s = (D.services || []).filter(function (x) { return x.service_id === b.service_id; })[0] || {};
+  var c = D.vis[b.client_id] || {}, ix = billingIndex_(D), s = ix.services[b.service_id] || {};
   return { billing_id: b.billing_id, client_id: b.client_id, client_name: c.name || b.client_id, phone: c.phone || '', salesperson: D.team[c.salesperson] || '',
     service_id: b.service_id, service: s.service || '', campaign: s.campaign || '', contract_type: s.contract_type || '',
     period_start: b.period_start, period_end: b.period_end, due_date: b.due_date, amount_inr: Number(b.amount_inr) || 0,
     received_inr: Number(b.received_inr) || 0, balance_inr: closed_(b) ? 0 : balance_(b), status: billingStatus_(b, D.t),
     stage: billingStage_(b, D.t), invoice_no: b.invoice_no || '', invoice_date: b.invoice_date || '',
     declined_on: b.declined_on || '', decline_reason: b.decline_reason || '', delivery_by: deadlineOf_(D, b.billing_id),
-    can_decline: !closed_(b) && !D.billing.some(function (x) { return x.service_id === b.service_id && !closed_(x) && x.period_start >= b.period_start && Number(x.received_inr) > 0; }),
+    can_decline: !closed_(b) && !(ix.paidTo[b.service_id] >= b.period_start),
     last_service: !!s.service_id && lastService_(D.services, s) };
+}
+
+// Lookups shared by every period on a screen: services by ID, and the latest period with money received.
+function billingIndex_(D) {
+  if (D.index) return D.index;
+  D.index = { services: {}, paidTo: {} };
+  (D.services || []).forEach(function (s) { D.index.services[s.service_id] = s; });
+  D.billing.forEach(function (b) {
+    if (!closed_(b) && Number(b.received_inr) > 0 && !(D.index.paidTo[b.service_id] >= b.period_start)) D.index.paidTo[b.service_id] = b.period_start;
+  });
+  return D.index;
 }
 
 // Delivery deadline of the task a billing period created.
@@ -2193,7 +2215,13 @@ function apiMeta_(actor) {
     team: readRows_('Team').filter(function (m) { return m.active === 'Yes'; }).map(function (m) { return { member_id: m.member_id, name: m.name, role: normRole_(m.role), job: m.job }; }) };
 }
 
+// Everything the app needs to open, in one call.
+function apiStart_(actor) {
+  return { me: actor, meta: apiMeta_(actor), clients: apiList_(actor, { table: 'Clients', limit: 2000 }).rows, team: apiList_(actor, { table: 'Team' }).rows };
+}
+
 var ACTIONS = {
+  start: apiStart_,
   whoami: function (a) { return a; },
   meta: apiMeta_,
   list: apiList_, get: apiGet_, create: apiCreate_, update: apiUpdate_, archive: apiArchive_, delete: apiDelete_,
@@ -2842,8 +2870,14 @@ function ensureTabs_() {
 // costs, cost rates, change requests and the unused v1 tabs) and restarts all IDs at 001.
 // Keeps Team (so access keys still work) and the Change log (the history of edits).
 // Run from the Apps Script editor. It cannot be undone, apart from the nightly backup.
+// Refuses while there are clients, unless the Script Property ALLOW_FRESH_START is set to yes (used once).
 var KEEP_ON_FRESH_START = { 'Team': 1, 'Change log': 1 };
 function freshStart() {
+  var n = readRows_('Clients').length;
+  if (n && props_().getProperty('ALLOW_FRESH_START') !== 'yes') {
+    throw new Error('Stopped: ' + n + ' client(s) would be erased. If you really want that, add the Script Property ALLOW_FRESH_START = yes and run it again.');
+  }
+  props_().deleteProperty('ALLOW_FRESH_START');
   withLock_(function () {
     var books = { Operations: SpreadsheetApp.openById(prop_('OPS_ID')), Finance: SpreadsheetApp.openById(prop_('FIN_ID')) };
     var clear = function (ss, name) {

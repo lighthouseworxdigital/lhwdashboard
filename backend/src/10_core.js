@@ -72,14 +72,15 @@ function allTables_() {
 }
 function isFinance_(table) { return tableSpec_(table).book === 'Finance'; }
 
-var BOOK_CACHE_ = {}, ROW_CACHE_ = {}, HEAD_OK_ = {};
+var BOOK_CACHE_ = {}, SHEET_CACHE_ = {}, ROW_CACHE_ = {}, HEAD_OK_ = {}, LOG_LAST_ = 0;
 function sheet_(table) {
+  if (SHEET_CACHE_[table]) return SHEET_CACHE_[table];
   var ts = tableSpec_(table);
   var id = ts.book === 'Finance' ? prop_('FIN_ID') : prop_('OPS_ID');
   if (!BOOK_CACHE_[id]) BOOK_CACHE_[id] = SpreadsheetApp.openById(id);
   var sh = BOOK_CACHE_[id].getSheetByName(table);
   if (!sh) fail_('missing_tab', 'Tab "' + table + '" is missing from the ' + ts.book + ' sheet');
-  return sh;
+  return SHEET_CACHE_[table] = sh;
 }
 
 /* ---------- rows ---------- */
@@ -91,7 +92,7 @@ function readRows_(table) {
   var sh = sheet_(table);
   var last = sh.getLastRow();
   var cols = ts.spec.columns;
-  if (last < 2) return [];
+  if (last < 2) { ROW_CACHE_[table] = []; return []; }
   var vals = sh.getRange(2, 1, last - 1, cols.length).getDisplayValues();
   var rows = [];
   for (var i = 0; i < vals.length; i++) {
@@ -172,19 +173,33 @@ function writeRow_(table, rowNum, rec) {
   if (range.clearDataValidations) range.clearDataValidations();
   range.setValues([line]);
   // columns added to the end of the schema get their heading without a new setup run
-  if (!HEAD_OK_[table]) {
+  if (!HEAD_OK_[table] && props_().getProperty('head_' + table) !== String(line.length)) {
     var headRange = sh.getRange(1, 1, 1, line.length), names = spec.columns.map(function (c) { return c[0]; }), head = headRange.getDisplayValues()[0];
     if (head[0] === names[0] && head.every(function (x, i) { return !x || x === names[i]; }) && head.join('|') !== names.join('|')) headRange.setValues([names]);
-    HEAD_OK_[table] = 1;
+    props_().setProperty('head_' + table, String(line.length));
   }
-  delete ROW_CACHE_[table];
+  HEAD_OK_[table] = 1;
+  cacheRow_(table, rowNum, line);
+}
+
+// Keeps the rows already read in step with a write, so the tab is not read again after every change.
+// Values are stored the way the sheet shows them.
+function cacheRow_(table, rowNum, line) {
+  var rows = ROW_CACHE_[table];
+  if (!rows) return;
+  var r = { _row: rowNum };
+  tableSpec_(table).spec.columns.forEach(function (c, i) {
+    r[c[0]] = c[1] === 'number' ? (line[i] === '' ? null : Math.round(Number(line[i]))) : String(line[i]);
+  });
+  for (var i = 0; i < rows.length; i++) if (rows[i]._row === rowNum) { rows[i] = r; return; }
+  rows.push(r);
 }
 
 /* ---------- change log ---------- */
 
 function log_(actor, channel, action, table, id, before, after) {
   var sh = sheet_('Change log');
-  var n = Math.max(sh.getLastRow(), 1);
+  var n = LOG_LAST_ || Math.max(sh.getLastRow(), 1);
   var logId = 'LG-' + ('00000' + n).slice(-6);
   // the Change log sits in the team-visible Operations sheet, so money records are logged without their values
   var hide = isFinance_(table);
@@ -193,5 +208,6 @@ function log_(actor, channel, action, table, id, before, after) {
   var r = sh.getRange(n + 1, 1, 1, line.length);
   r.setNumberFormat('@');
   r.setValues([line]);
+  LOG_LAST_ = n + 1;
   delete ROW_CACHE_['Change log'];
 }

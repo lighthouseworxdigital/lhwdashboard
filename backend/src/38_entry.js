@@ -41,7 +41,13 @@ function apiMeta_(actor) {
     team: readRows_('Team').filter(function (m) { return m.active === 'Yes'; }).map(function (m) { return { member_id: m.member_id, name: m.name, role: normRole_(m.role), job: m.job }; }) };
 }
 
+// Everything the app needs to open, in one call.
+function apiStart_(actor) {
+  return { me: actor, meta: apiMeta_(actor), clients: apiList_(actor, { table: 'Clients', limit: 2000 }).rows, team: apiList_(actor, { table: 'Team' }).rows };
+}
+
 var ACTIONS = {
+  start: apiStart_,
   whoami: function (a) { return a; },
   meta: apiMeta_,
   list: apiList_, get: apiGet_, create: apiCreate_, update: apiUpdate_, archive: apiArchive_, delete: apiDelete_,

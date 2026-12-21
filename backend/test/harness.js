@@ -53,7 +53,7 @@ function load(opts = {}) {
       getProperty: k => (k in props ? props[k] : null), setProperty: (k, v) => { props[k] = String(v); },
       deleteProperty: k => { delete props[k]; }, getProperties: () => Object.assign({}, props) }) },
     CacheService: { getScriptCache: () => ({ get: k => cache[k] || null, put: (k, v) => { cache[k] = v; }, remove: k => { delete cache[k]; } }) },
-    SpreadsheetApp: { openById: id => (id === props.FIN_ID || id === '1GA0Pr3swgpMlVnFLUOxtWpR3i1QQrKp7GK455dYqy0s' ? fin : ops) },
+    SpreadsheetApp: { openById: id => (id === props.FIN_ID || id === '1GA0Pr3swgpMlVnFLUOxtWpR3i1QQrKp7GK455dYqy0s' ? fin : ops), flush() {} },
     LockService: { getScriptLock: () => ({ tryLock: () => true, releaseLock() {} }) },
     Utilities: {
       formatDate(d, tz, fmt) {

@@ -333,7 +333,10 @@ ok('setup moves existing rows to the v2 columns; fresh start clears and restarts
   assert.equal(head.filter(Boolean).length, 11);
   // fresh start clears every record and restarts IDs, keeping Team
   e2.props.seq_Clients = '3'; e2.props.opening_SV_009 = '{}';
+  assert.throws(() => C2.freshStart(), /would be erased/); assert.equal(C2.readRows_('Clients').length, 1);
+  e2.props.ALLOW_FRESH_START = 'yes';
   console.log = () => {}; C2.freshStart(); console.log = o;
+  assert(!('ALLOW_FRESH_START' in e2.props));
   assert.equal(C2.readRows_('Clients').length, 0);
   assert(C2.readRows_('Team').length > 0);
   assert(!('seq_Clients' in e2.props) && !('opening_SV_009' in e2.props));
@@ -445,6 +448,15 @@ ok('contracts: edit a period, shift, decline, end, restart', () => {
   must(go('decline_period', { billing_id: np.billing_id }));
   assert.equal(svc(n.service_id).status, 'Ended'); assert.equal(taskOf(np).status, 'Done'); assert.equal(taskOf(np).package_qty, 1);
   C4.runRules_(d(40)); assert.equal(periods(n.service_id).length, 1);
+
+  // rows kept in memory after writes match what a fresh read of the sheet gives
+  ['Clients', 'Services', 'Billing periods', 'Payments', 'Tasks', 'Change requests'].forEach(tb => {
+    const kept = JSON.stringify(C4.readRows_(tb)); vm.runInContext('ROW_CACHE_ = {}', C4);
+    assert.equal(kept, JSON.stringify(C4.readRows_(tb)), tb);
+  });
+  // the opening call carries what the app needs, cut to the role
+  const st = must(go('start', {})); assert(st.me.role === 'Admin' && st.meta.lists && st.clients.length === 3 && st.team.length === 3);
+  assert.equal(must(go('start', {}, sk)).clients.length, 2);
 });
 
 console.log(pass + ' passed');

@@ -23,15 +23,26 @@ function data_(actor) {
 }
 
 function billingView_(D, b) {
-  var c = D.vis[b.client_id] || {}, s = (D.services || []).filter(function (x) { return x.service_id === b.service_id; })[0] || {};
+  var c = D.vis[b.client_id] || {}, ix = billingIndex_(D), s = ix.services[b.service_id] || {};
   return { billing_id: b.billing_id, client_id: b.client_id, client_name: c.name || b.client_id, phone: c.phone || '', salesperson: D.team[c.salesperson] || '',
     service_id: b.service_id, service: s.service || '', campaign: s.campaign || '', contract_type: s.contract_type || '',
     period_start: b.period_start, period_end: b.period_end, due_date: b.due_date, amount_inr: Number(b.amount_inr) || 0,
     received_inr: Number(b.received_inr) || 0, balance_inr: closed_(b) ? 0 : balance_(b), status: billingStatus_(b, D.t),
     stage: billingStage_(b, D.t), invoice_no: b.invoice_no || '', invoice_date: b.invoice_date || '',
     declined_on: b.declined_on || '', decline_reason: b.decline_reason || '', delivery_by: deadlineOf_(D, b.billing_id),
-    can_decline: !closed_(b) && !D.billing.some(function (x) { return x.service_id === b.service_id && !closed_(x) && x.period_start >= b.period_start && Number(x.received_inr) > 0; }),
+    can_decline: !closed_(b) && !(ix.paidTo[b.service_id] >= b.period_start),
     last_service: !!s.service_id && lastService_(D.services, s) };
+}
+
+// Lookups shared by every period on a screen: services by ID, and the latest period with money received.
+function billingIndex_(D) {
+  if (D.index) return D.index;
+  D.index = { services: {}, paidTo: {} };
+  (D.services || []).forEach(function (s) { D.index.services[s.service_id] = s; });
+  D.billing.forEach(function (b) {
+    if (!closed_(b) && Number(b.received_inr) > 0 && !(D.index.paidTo[b.service_id] >= b.period_start)) D.index.paidTo[b.service_id] = b.period_start;
+  });
+  return D.index;
 }
 
 // Delivery deadline of the task a billing period created.

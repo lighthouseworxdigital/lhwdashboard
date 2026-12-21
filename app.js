@@ -94,9 +94,42 @@
   function saved(res, done) { toast(res && res.pending_approval ? 'Sent to an Admin for approval' : done || 'Saved'); if (res && res.pending_approval) S.pending++; }
 
   /* ---------- data link ---------- */
+  var CACHE = 'lwx2_c_';
+  var READS = { start: 1, whoami: 1, meta: 1, list: 1, get: 1, dashboard: 1, clients: 1, client: 1, fees: 1, tasks: 1, costs: 1, calendar: 1, summary: 1, approvals: 1, list_keys: 1, log: 1 };
+  function forgetData() { Object.keys(localStorage).forEach(function (k) { if (k.indexOf(CACHE) === 0) localStorage.removeItem(k); }); S.start = null; }
+  // The last answer to this call, unless something was saved since.
+  function kept(action, params) {
+    try {
+      var c = JSON.parse(localStorage.getItem(CACHE + action + JSON.stringify(params || {})) || 'null');
+      return c && c.at > (S.lastWrite || Number(localStorage.getItem('lwx_written')) || 0) ? c.data : null;
+    } catch (e) { return null; }
+  }
+
+  // Loads a screen: shows the last known data at once, then the fresh data if it differs.
+  function screen(v, action, params, draw) {
+    var turn = S.turn, asked = Date.now(), old = kept(action, params), shown = '';
+    if (old && S.maps.ready) { shown = JSON.stringify(old); draw(old); v.classList.remove('busy'); } else loading(v);
+    document.body.classList.add('syncing');
+    var current = function () { return turn === S.turn; };
+    Promise.all([api(action, params, { cache: true }), loadMaps()]).then(function (r) {
+      if (!current()) return;
+      document.body.classList.remove('syncing');
+      if (shown === JSON.stringify(r[0]) && !(S.lastWrite > asked)) return;
+      var put = function () {
+        if (!current()) return;
+        // never redraw under someone who is typing or has a form open
+        var a = document.activeElement;
+        if (shown && (!$('sheet').hidden || (a && v.contains(a) && /INPUT|SELECT|TEXTAREA/.test(a.tagName)))) { setTimeout(put, 1000); return; }
+        if (S.lastWrite > asked) { render(); return; } // something was saved meanwhile
+        draw(r[0]); v.classList.remove('busy');
+      };
+      put();
+    }).catch(function (e) { if (!current() || !S.key) return; document.body.classList.remove('syncing'); v.classList.remove('busy'); if (shown) toast(e.message); else failed(v, e); });
+  }
+
   function api(action, params, opts) {
     opts = opts || {};
-    var cacheKey = 'lwx2_c_' + action + JSON.stringify(params || {});
+    var cacheKey = CACHE + action + JSON.stringify(params || {}), asked = Date.now();
     return fetch(API, {
       method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, redirect: 'follow',
       body: JSON.stringify({ key: S.key, action: action, params: params || {}, channel: 'App' })
@@ -105,7 +138,8 @@
         if (res.error === 'unauthorized') signOut(res.message);
         var e = new Error(res.message || res.error); e.code = res.error; throw e;
       }
-      if (opts.cache) { try { localStorage.setItem(cacheKey, JSON.stringify({ at: Date.now(), data: res.data })); } catch (x) { } }
+      if (opts.cache) { try { localStorage.setItem(cacheKey, JSON.stringify({ at: asked, data: res.data })); } catch (x) { } }
+      if (!READS[action]) { S.lastWrite = Date.now(); try { localStorage.setItem('lwx_written', S.lastWrite); } catch (x) { } }
       banner('');
       return res.data;
     }).catch(function (err) {
@@ -116,15 +150,19 @@
     });
   }
 
-  function loadMaps() {
-    return Promise.all([api('list', { table: 'Clients' }, { cache: true }), api('list', { table: 'Team' }, { cache: true })]).then(function (r) {
-      S.maps.Clients = {}; r[0].rows.forEach(function (x) { S.maps.Clients[x.client_id] = x; });
-      S.maps.Team = {}; r[1].rows.forEach(function (x) { S.maps.Team[x.member_id] = x; });
-    });
+  function setMaps(clients, team) {
+    S.maps.Clients = {}; clients.forEach(function (x) { S.maps.Clients[x.client_id] = x; });
+    S.maps.Team = {}; team.forEach(function (x) { S.maps.Team[x.member_id] = x; });
+    S.maps.ready = Date.now();
+  }
+  // Client and team names. Fetched again only when asked (after a change) or once they are 10 minutes old.
+  function loadMaps(fresh) {
+    if (!fresh && Date.now() - (S.maps.ready || 0) < 6e5) return Promise.resolve();
+    return Promise.all([api('list', { table: 'Clients' }, { cache: true }), api('list', { table: 'Team' }, { cache: true })]).then(function (r) { setMaps(r[0].rows, r[1].rows); });
   }
 
   /* ---------- sign in ---------- */
-  function signOut(msg) { localStorage.removeItem('lwx_key'); S.key = null; S.me = null; renderSignIn(msg); }
+  function signOut(msg) { localStorage.removeItem('lwx_key'); forgetData(); S.key = null; S.me = null; S.drawn = null; $('view').classList.remove('busy'); renderSignIn(msg); }
 
   function renderSignIn(msg) {
     document.body.classList.add('signed-out');
@@ -132,7 +170,7 @@
     var go2 = function () {
       var val = input.value.trim(); var m = val.match(/[?&]k=([A-Za-z0-9]+)/); if (m) val = m[1];
       if (val.length < 20) { toast('That does not look like a key'); return; }
-      localStorage.setItem('lwx_key', val); S.key = val; boot();
+      forgetData(); localStorage.setItem('lwx_key', val); S.key = val; boot();
     };
     input.addEventListener('keydown', function (e) { if (e.key === 'Enter') go2(); });
     clear($('view')).appendChild(h('div', { class: 'signin' },
@@ -176,13 +214,15 @@
     $('subtitle').textContent = sub || '';
     var a = clear($('top-actions'));
     (actions || []).forEach(function (x) { a.appendChild(x); });
-    a.appendChild(h('button', { class: 'icon-btn', 'aria-label': 'Refresh', title: 'Refresh', onclick: function () { render(); }, html: ICON.refresh }));
+    a.appendChild(h('button', { class: 'icon-btn', 'aria-label': 'Refresh', title: 'Refresh', onclick: function () { S.lastWrite = Date.now(); S.maps.ready = 0; render(); }, html: ICON.refresh }));
     document.title = title + ' \u00b7 LWX Desk';
   }
   function addBtn(text, fn) { return h('button', { class: 'btn primary', onclick: fn }, h('span', { html: ICON.plus }), h('span', { class: 'btn-label' }, text)); }
 
-  function loading(v) { clear(v); v.appendChild(h('div', { class: 'tiles' }, [1, 2, 3, 4].map(function () { return h('div', { class: 'skeleton tile-sk' }); }))); for (var i = 0; i < 3; i++) v.appendChild(h('div', { class: 'skeleton' })); }
-  function failed(v, err) { clear(v).appendChild(h('div', { class: 'card pad' }, h('strong', {}, 'Could not load. '), err.message)); }
+  function loading(v) {
+    if (S.drawn === S.route && v.firstChild && !v.querySelector('.skeleton')) { v.classList.add('busy'); return; }
+    v.classList.remove('busy'); clear(v); v.appendChild(h('div', { class: 'tiles' }, [1, 2, 3, 4].map(function () { return h('div', { class: 'skeleton tile-sk' }); }))); for (var i = 0; i < 3; i++) v.appendChild(h('div', { class: 'skeleton' })); }
+  function failed(v, err) { v.classList.remove('busy'); clear(v).appendChild(h('div', { class: 'card pad' }, h('strong', {}, 'Could not load. '), err.message)); }
 
   function render() {
     S.route = (location.hash || '#home').slice(1);
@@ -190,10 +230,12 @@
     var allowed = screens().map(function (t) { return t[0]; }).concat(['more']);
     if (allowed.indexOf(parts[0]) < 0) { go('home'); return; }
     renderTabs();
-    window.scrollTo(0, 0);
+    S.turn = (S.turn || 0) + 1;
+    if (S.drawn !== S.route) window.scrollTo(0, 0);
     var views = { home: viewHome, clients: viewClients, fees: viewFees, tasks: viewTasks, costs: viewCosts, calendar: viewCalendar,
       approvals: viewApprovals, reminders: viewReminders, team: viewTeam, more: viewMore };
     views[parts[0]](v, parts.slice(1));
+    S.drawn = S.route;
   }
 
   /* ---------- shared pieces ---------- */
@@ -280,9 +322,8 @@
   /* ---------- Home ---------- */
   function viewHome(v) {
     setTop('Home', [], 'Hello ' + String(S.me.name).split(' ')[0] + ', here is where things stand.');
-    loading(v);
-    Promise.all([api('dashboard', {}, { cache: true }), loadMaps()]).then(function (r) {
-      var d = r[0]; clear(v);
+    screen(v, 'dashboard', {}, function (d) {
+      clear(v);
       if (d.attention) S.pending = d.attention.approvals_pending || 0;
       renderTabs();
       if (!d.year_tracker) return homeService(v, d);
@@ -342,7 +383,7 @@
             return h('tr', {}, h('td', {}, s.name), h('td', { class: 'r' }, s.clients), h('td', { class: 'r num' }, inr(s.monthly_value)), h('td', { class: 'r num' }, inr(s.collected_ytd)), h('td', { class: 'r num' + (s.balance_due ? ' bad' : '') }, inr(s.balance_due)));
           }))))));
       }
-    }).catch(function (e) { failed(v, e); });
+    });
   }
 
   function splitBlock(sp) {
@@ -372,10 +413,9 @@
   function viewClients(v, rest) {
     if (rest[0]) return clientPage(v, rest[0]);
     setTop('Clients', [addBtn('Add client', function () { clientForm(); })]);
-    loading(v);
     var f = JSON.parse(sessionStorage.getItem('lwx_cf2') || 'null') || { q: '', kind: '', status: 'Active', sp: '', pay: '' };
-    Promise.all([api('clients', {}, { cache: true }), loadMaps()]).then(function (r) {
-      var all = r[0].rows;
+    screen(v, 'clients', {}, function (d) {
+      var all = d.rows;
       var draw = function (keep) {
         sessionStorage.setItem('lwx_cf2', JSON.stringify(f));
         var rows = all.filter(function (c) {
@@ -429,14 +469,13 @@
         });
       };
       draw();
-    }).catch(function (e) { failed(v, e); });
+    });
   }
 
   function clientPage(v, id) {
-    loading(v);
-    setTop('Client', []);
-    Promise.all([api('client', { client_id: id }), loadMaps()]).then(function (r) {
-      var d = r[0], c = d.client; clear(v);
+    if (S.drawn !== S.route) setTop('Client', []);
+    screen(v, 'client', { client_id: id }, function (d) {
+      var c = d.client; clear(v);
       var back = h('button', { class: 'btn ghost small', onclick: function () { go('clients'); } }, '\u2190 All clients');
       setTop(c.name, [seesMoney() ? h('button', { class: 'btn', onclick: function () { editRecord('Clients', c, render); } }, 'Edit') : ''].filter(Boolean),
         [c.status && c.status !== 'Active' ? c.status : '', d.anchor ? 'Anchor client' : seesMoney() ? 'Regular client' : '', c.salesperson_name ? 'held by ' + c.salesperson_name : '', c.city].filter(Boolean).join(' \u00b7 '));
@@ -499,7 +538,7 @@
             } }, 'Delete') : '');
         }), 'No payments yet.'))));
       v.appendChild(card('Reminders', list(d.reminders.map(reminderRow), 'No reminders.'), h('button', { class: 'btn small', onclick: function () { editRecord('Reminders', null, render, { client_id: c.client_id }); } }, '+ Reminder')));
-    }).catch(function (e) { failed(v, e); });
+    });
   }
 
   // Billing periods with status, payment and invoice actions.
@@ -557,7 +596,7 @@
   function contractSave(text, action, params, done, after, cls) {
     var btn = h('button', { class: 'btn ' + (cls || 'primary'), onclick: function () {
       btn.disabled = true;
-      api(action, params()).then(function (res) { closeSheet(); saved(res, done); loadMaps().then(after || render); })
+      api(action, params()).then(function (res) { closeSheet(); saved(res, done); loadMaps(true).then(function () { (after || render)(); }); })
         .catch(function (e) { btn.disabled = false; toast(e.message); });
     } }, isSales() ? 'Send for approval' : text);
     return h('div', { class: 'form-actions' }, h('button', { class: 'btn', onclick: closeSheet }, 'Cancel'), btn);
@@ -758,7 +797,7 @@
         return svcs.reduce(function (p, s) { s.client_id = c.client_id; return p.then(function () { var op = s.opening; delete s.opening; return api('create', { table: 'Services', record: s, opening: op }); }); }, Promise.resolve()).then(function () { return c; });
       }).then(function (c) {
         closeSheet(); toast(c.pending_approval ? 'Sent to an Admin for approval' : 'Added ' + c.name);
-        loadMaps().then(function () { go('clients/' + c.client_id); });
+        loadMaps(true).then(function () { go('clients/' + c.client_id); });
       }).catch(function (e) { save.disabled = false; save.textContent = 'Save client'; toast(e.message); });
     } }, 'Save client');
     openSheet('New client', [
@@ -791,10 +830,9 @@
     var m = sessionStorage.getItem('lwx_fm') || todayIso().slice(0, 7);
     var pickM = function (x) { sessionStorage.setItem('lwx_fm', x); render(); };
     setTop('Fees', [monthPicker(m, pickM)]);
-    loading(v);
     var f = { q: '', status: '' };
-    Promise.all([api('fees', { month: m }, { cache: true }), loadMaps()]).then(function (r) {
-      var d = r[0], T = d.totals; clear(v);
+    screen(v, 'fees', { month: m }, function (d) {
+      var T = d.totals; clear(v);
       v.appendChild(h('div', { class: 'tiles five' },
         tile('Collected', inr(T.collected), { tone: 'good', sub: 'payments in ' + monthName(m) }),
         tile('In grace', inr(T.pending), { sub: 'due this month, under ' + d.grace_days + ' days late' }),
@@ -829,7 +867,7 @@
       if (d.payments.length) v.appendChild(card('Payments received in ' + monthName(m, true), list(d.payments.map(function (p) {
         return h('li', { class: 'row tap', onclick: function () { go('clients/' + p.client_id); } }, h('div', { class: 'main' }, h('div', { class: 't' }, p.client_name), h('div', { class: 's' }, nice(p.date) + ' \u00b7 ' + p.method + (p.note ? ' \u00b7 ' + p.note : ''))), h('div', { class: 'num strong' }, inr(p.amount_inr)));
       }))));
-    }).catch(function (e) { failed(v, e); });
+    });
   }
 
   /* ---------- Tasks ---------- */
@@ -868,10 +906,9 @@
 
   function viewTasks(v) {
     setTop('Tasks', seesMoney() ? [addBtn('Task', function () { editRecord('Tasks', null, render); })] : []);
-    loading(v);
     var f = JSON.parse(sessionStorage.getItem('lwx_tf') || 'null') || { show: 'open', type: '', who: '', q: '' };
-    Promise.all([api('tasks', { include_done: f.show === 'all' }, { cache: true }), loadMaps()]).then(function (r) {
-      var d = r[0]; clear(v);
+    screen(v, 'tasks', { include_done: f.show === 'all' }, function (d) {
+      clear(v);
       var t = todayIso(), week = addDays(t, 7);
       var bar = h('div', { class: 'toolbar' });
       var seg = h('div', { class: 'seg' }, [['open', 'Open'], ['late', 'Overdue'], ['week', 'This week'], ['all', 'All']].map(function (o) {
@@ -915,16 +952,15 @@
         order.forEach(function (k) { holder.appendChild(card(k, list(groups[k].map(taskRow)), h('span', { class: 'muted' }, groups[k].reduce(function (s, x) { return s + x.pending_qty; }, 0) + ' pending'))); });
       };
       draw();
-    }).catch(function (e) { failed(v, e); });
+    });
   }
 
   /* ---------- Costs (Admin) ---------- */
   function viewCosts(v) {
     var m = sessionStorage.getItem('lwx_cm') || todayIso().slice(0, 7);
     setTop('Costs', [monthPicker(m, function (x) { sessionStorage.setItem('lwx_cm', x); render(); }), addBtn('Cost', costForm)]);
-    loading(v);
-    Promise.all([api('costs', { month: m }, { cache: true }), loadMaps()]).then(function (r) {
-      var d = r[0], T = d.totals; clear(v);
+    screen(v, 'costs', { month: m }, function (d) {
+      var T = d.totals; clear(v);
       v.appendChild(h('div', { class: 'tiles' },
         tile('Costs in ' + monthName(m), inr(T.month_costs), { sub: inr(T.month_delivery || 0) + ' delivery' }),
         tile('Costs this year', inr(T.year_costs), { sub: inr(T.year_delivery || 0) + ' delivery, to ' + monthName(d.through) }),
@@ -957,7 +993,7 @@
           card('Delivery cost rates', list(d.rates.map(function (x) {
             return h('li', { class: 'row tap', onclick: function () { editRecord('Cost rates', x, render); } }, h('div', { class: 'main' }, h('div', { class: 't' }, x.service), h('div', { class: 's' }, 'per ' + x.unit + (x.paid_to ? ' \u00b7 ' + x.paid_to : '') + ' \u00b7 from ' + nice(x.effective_from))), h('div', { class: 'num strong' }, inr(x.cost_inr)));
           }), 'Add what you pay per post, reel or shoot. Delivered units are then costed automatically, per client and overall.'), h('button', { class: 'btn small', onclick: function () { editRecord('Cost rates', null, render); } }, '+ Rate')))));
-    }).catch(function (e) { failed(v, e); });
+    });
   }
 
   function costForm() {
@@ -999,8 +1035,7 @@
   function viewCalendar(v) {
     var y = sessionStorage.getItem('lwx_cy') || todayIso().slice(0, 4);
     setTop('Calendar', [yearPicker(y, function (x) { sessionStorage.setItem('lwx_cy', x); render(); })], isAdmin() ? 'Revenue and profit, month by month' : 'Your clients\' revenue, month by month');
-    loading(v);
-    api('calendar', { year: y }, { cache: true }).then(function (d) {
+    screen(v, 'calendar', { year: y }, function (d) {
       clear(v);
       var T = d.totals, cur = d.current_month;
       v.appendChild(h('div', { class: 'tiles' },
@@ -1016,14 +1051,13 @@
           h('div', { class: 'cal-v num' }, lakh(x.collected)), h('div', { class: 'tiny muted' }, 'collected'),
           isAdmin() ? h('div', { class: 'cal-p num ' + (x.profit < 0 ? 'bad' : 'good') }, (x.profit < 0 ? '' : '+') + lakh(x.profit) + ' profit') : h('div', { class: 'tiny muted' }, lakh(x.billed) + ' billed'));
       })));
-    }).catch(function (e) { failed(v, e); });
+    });
   }
 
   /* ---------- Approvals ---------- */
   function viewApprovals(v) {
     setTop(isAdmin() ? 'Approvals' : 'My requests', [], isAdmin() ? 'Changes from salespeople wait here for you.' : 'Your changes, and what an Admin decided.');
-    loading(v);
-    Promise.all([api('approvals', {}), loadMaps()]).then(function (res) { var rows = res[0];
+    screen(v, 'approvals', {}, function (rows) {
       clear(v);
       var pend = rows.filter(function (r) { return r.status === 'Pending'; }), done = rows.filter(function (r) { return r.status !== 'Pending'; });
       S.pending = pend.length; renderTabs();
@@ -1051,7 +1085,7 @@
       };
       v.appendChild(card('Waiting (' + pend.length + ')', pend.length ? h('ul', { class: 'list' }, pend.map(item)) : h('div', { class: 'empty' }, 'Nothing waiting.')));
       if (done.length) v.appendChild(card('Decided', h('ul', { class: 'list' }, done.slice(0, 40).map(item))));
-    }).catch(function (e) { failed(v, e); });
+    });
   }
 
   /* ---------- Reminders ---------- */
@@ -1068,19 +1102,21 @@
 
   function viewReminders(v) {
     setTop('Reminders', [addBtn('Reminder', function () { editRecord('Reminders', null, render); })]);
-    loading(v);
-    Promise.all([api('list', { table: 'Reminders', filter: { status: ['Open', 'Snoozed'] } }, { cache: true }), loadMaps()]).then(function (r) {
+    screen(v, 'list', { table: 'Reminders', filter: { status: ['Open', 'Snoozed'] } }, function (d) {
       clear(v);
-      var rows = r[0].rows.sort(function (a, b) { return String(a.due_date).localeCompare(String(b.due_date)); });
+      var rows = d.rows.sort(function (a, b) { return String(a.due_date).localeCompare(String(b.due_date)); });
       v.appendChild(card('Open', list(rows.map(reminderRow), 'No open reminders.')));
-    }).catch(function (e) { failed(v, e); });
+    });
   }
 
   /* ---------- Team and access (Admin) ---------- */
   function viewTeam(v) {
-    setTop('Team and access', [addBtn('Person', function () { editRecord('Team', null, function () { loadMaps().then(render); }); })]);
+    setTop('Team and access', [addBtn('Person', function () { editRecord('Team', null, function () { loadMaps(true).then(render); }); })]);
     loading(v);
+    var turn = S.turn;
     Promise.all([loadMaps(), api('list_keys', {})]).then(function (r) {
+      if (turn !== S.turn) return;
+      v.classList.remove('busy');
       var keys = r[1]; clear(v);
       var members = Object.keys(S.maps.Team).map(function (k) { return S.maps.Team[k]; });
       var roleNote = { Admin: 'Sees and changes everything', Salesperson: 'Own clients only; changes need approval', 'Service Team': 'Tasks only, no money; marks delivered' };
@@ -1089,7 +1125,7 @@
           var n = keys.filter(function (k) { return k.member_id === m.member_id; }).length;
           return h('li', { class: 'row' },
             h('div', { class: 'main' }, h('div', { class: 't' }, m.name, ' ', pill(m.role)), h('div', { class: 's' }, [roleNote[m.role], m.job, m.telegram_id ? 'Telegram linked' : '', m.active === 'No' ? 'inactive' : '', n ? n + ' key' + (n > 1 ? 's' : '') : 'no key yet'].filter(Boolean).join(' \u00b7 '))),
-            h('button', { class: 'btn small', onclick: function () { editRecord('Team', m, function () { loadMaps().then(render); }); } }, 'Edit'),
+            h('button', { class: 'btn small', onclick: function () { editRecord('Team', m, function () { loadMaps(true).then(render); }); } }, 'Edit'),
             m.active === 'Yes' ? h('button', { class: 'btn primary small', onclick: function () { makeKey(m); } }, 'Sign-in link') : '');
         }))),
         card('Active keys', list(keys.map(function (k) {
@@ -1139,7 +1175,10 @@
     if (!spec || !isAdmin()) { go('more'); return; }
     setTop(table, spec.system || table === 'Billing periods' ? [] : [addBtn('Add', function () { editRecord(table, null, render); })]);
     loading(v);
+    var turn = S.turn;
     Promise.all([api('list', { table: table, limit: 2000 }), loadMaps()]).then(function (r) {
+      if (turn !== S.turn) return;
+      v.classList.remove('busy');
       var rows = r[0].rows, cols = spec.columns.map(function (c) { return c[0]; }).slice(0, 9), q = '';
       var body = h('tbody');
       var fill = function () {
@@ -1213,7 +1252,7 @@
       api(isNew ? 'create' : 'update', isNew ? { table: table, record: out } : { table: table, id: rec[idCol], changes: out })
         .then(function (res) {
           closeSheet(); saved(res, isNew ? 'Added' : 'Saved');
-          if (table === 'Clients' || table === 'Team') loadMaps().then(function () { (after || render)(); }); else (after || render)();
+          if (table === 'Clients' || table === 'Team') loadMaps(true).then(function () { (after || render)(); }); else (after || render)();
         })
         .catch(function (e) { save.disabled = false; save.textContent = 'Save'; toast(e.message); });
     } }, isSales() && table !== 'Reminders' ? 'Send for approval' : 'Save');
@@ -1240,17 +1279,22 @@
       return;
     }
     var m = location.search.match(/[?&]k=([A-Za-z0-9]+)/);
-    if (m) { localStorage.setItem('lwx_key', m[1]); history.replaceState(null, '', location.pathname + location.hash); }
+    if (m) { if (localStorage.getItem('lwx_key') !== m[1]) forgetData(); localStorage.setItem('lwx_key', m[1]); history.replaceState(null, '', location.pathname + location.hash); }
     S.key = localStorage.getItem('lwx_key');
     if (!S.key) return renderSignIn();
     document.body.classList.remove('signed-out');
-    loading($('view'));
-    Promise.all([api('whoami', {}, { cache: true }), api('meta', {}, { cache: true })]).then(function (r) {
-      S.me = r[0]; S.meta = r[1];
+    // Open from the last visit's copy at once, and check it in the background.
+    var open = function (d) {
+      S.start = JSON.stringify([d.me, d.meta]); S.me = d.me; S.meta = d.meta; setMaps(d.clients, d.team);
       document.body.dataset.role = S.me.role;
       window.onhashchange = render;
       render();
-    }).catch(function (e) { if (S.key) failed($('view'), e); });
+    };
+    var old = null; try { old = (JSON.parse(localStorage.getItem(CACHE + 'start{}') || 'null') || {}).data; } catch (e) { }
+    if (old) open(old); else loading($('view'));
+    api('start', {}, { cache: true }).then(function (d) {
+      if (!old || S.start !== JSON.stringify([d.me, d.meta])) open(d); else setMaps(d.clients, d.team);
+    }).catch(function (e) { if (S.key && !old) failed($('view'), e); });
   }
 
   if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(function () { });

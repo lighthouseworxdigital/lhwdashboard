@@ -130,7 +130,11 @@ function apiGet_(actor, p) {
 function withLock_(fn) {
   var lock = LockService.getScriptLock();
   if (!lock.tryLock(20000)) fail_('busy', 'Another change is being saved, try again in a moment');
-  try { return fn(); } finally { lock.releaseLock(); }
+  // rows read before the lock may be out of date; who is calling is already settled, so Team stays
+  for (var t in ROW_CACHE_) if (t !== 'Team') delete ROW_CACHE_[t];
+  LOG_LAST_ = 0;
+  // flush before letting go, so the next change sees everything written here
+  try { return fn(); } finally { LOG_LAST_ = 0; SpreadsheetApp.flush(); lock.releaseLock(); }
 }
 
 // Builds and checks a new record without saving it.

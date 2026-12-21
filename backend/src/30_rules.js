@@ -109,15 +109,6 @@ function runRules_(t) {
 
 function serviceMonthly_(s) { return Math.round((Number(s.amount_inr) || 0) / monthsIn_(s.contract_type)); }
 
-function monthlyValues_() {
-  var out = {};
-  readRows_('Services').forEach(function (s) {
-    if (s.status !== 'Active') return;
-    out[s.client_id] = (out[s.client_id] || 0) + serviceMonthly_(s);
-  });
-  return out;
-}
-
 function isAnchor_(monthly) { return (Number(monthly) || 0) >= ANCHOR_MONTHLY_INR; }
 
 /* ---------- costs ---------- */

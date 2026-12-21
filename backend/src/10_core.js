@@ -72,7 +72,7 @@ function allTables_() {
 }
 function isFinance_(table) { return tableSpec_(table).book === 'Finance'; }
 
-var BOOK_CACHE_ = {}, ROW_CACHE_ = {};
+var BOOK_CACHE_ = {}, ROW_CACHE_ = {}, HEAD_OK_ = {};
 function sheet_(table) {
   var ts = tableSpec_(table);
   var id = ts.book === 'Finance' ? prop_('FIN_ID') : prop_('OPS_ID');
@@ -171,6 +171,12 @@ function writeRow_(table, rowNum, rec) {
   // v1 put dropdown rules on columns that v2 uses for other things; the app checks values itself
   if (range.clearDataValidations) range.clearDataValidations();
   range.setValues([line]);
+  // columns added to the end of the schema get their heading without a new setup run
+  if (!HEAD_OK_[table]) {
+    var headRange = sh.getRange(1, 1, 1, line.length), names = spec.columns.map(function (c) { return c[0]; }), head = headRange.getDisplayValues()[0];
+    if (head[0] === names[0] && head.every(function (x, i) { return !x || x === names[i]; }) && head.join('|') !== names.join('|')) headRange.setValues([names]);
+    HEAD_OK_[table] = 1;
+  }
   delete ROW_CACHE_[table];
 }
 

@@ -47,6 +47,8 @@ var ACTIONS = {
   list: apiList_, get: apiGet_, create: apiCreate_, update: apiUpdate_, archive: apiArchive_, delete: apiDelete_,
   dashboard: apiDashboard_, clients: apiClients_, client: apiClient_, fees: apiFees_, record_payment: apiRecordPayment_,
   tasks: apiTasks_, deliver: apiDeliver_, costs: apiCosts_, calendar: apiCalendar_, summary: apiSummary_,
+  edit_period: contractAction_('edit_period'), decline_period: contractAction_('decline_period'),
+  end_service: contractAction_('end_service'), restart_service: contractAction_('restart_service'),
   approvals: apiApprovals_, decide: apiDecide_,
   invoice: function (a, p) { return apiInvoice_(a, p); },
   run_rules: function (a) { needAdmin_(a); return withLock_(function () { var r = runRules_(); return { created: r.created, turned_overdue: r.turned_overdue.length }; }); },

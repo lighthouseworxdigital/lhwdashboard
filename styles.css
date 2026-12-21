@@ -115,7 +115,7 @@ body.signed-out #nav, body.signed-out #top { display: none; }
 
 .pill { display: inline-flex; align-items: center; height: 24px; padding: 0 9px; border-radius: 999px; font-size: 12px; font-weight: 600; background: var(--surface-2); color: var(--muted); white-space: nowrap; }
 .pill.Done, .pill.Received, .pill.Active, .pill.Approved { background: rgba(30, 122, 76, .13); color: var(--good); }
-.pill.Overdue, .pill.Past-overdue, .pill.late, .pill.Rejected, .pill.Ended { background: rgba(192, 57, 43, .12); color: var(--bad); }
+.pill.Overdue, .pill.Past-overdue, .pill.late, .pill.Rejected, .pill.Ended, .pill.Declined { background: rgba(192, 57, 43, .12); color: var(--bad); }
 .pill.Partly-paid, .pill.Pending, .pill.soon, .pill.Paused { background: rgba(242, 183, 5, .2); color: var(--warn); }
 .pill.Upcoming { background: rgba(31, 60, 136, .1); color: var(--chart); }
 .anchor-badge { display: inline-flex; align-items: center; gap: 4px; height: 24px; padding: 0 9px; border-radius: 999px; background: var(--black); color: var(--yellow); font-size: 12px; font-weight: 700; }
@@ -289,3 +289,6 @@ body.sheet-open { overflow: hidden; }
 .fee-status { border-left: 3px solid var(--yellow); padding: 2px 0 2px 12px; margin: 6px 0; }
 .field input:disabled, .field select:disabled { opacity: .45; cursor: not-allowed; }
 .renews { min-height: 44px; display: flex; align-items: center; padding: 0 12px; border: 1px dashed var(--line); border-radius: 10px; font-weight: 600; }
+
+.svc-end { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 6px; }
+.row:has(.svc-end) .main .s { white-space: normal; }

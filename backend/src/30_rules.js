@@ -17,7 +17,7 @@ function billingStage_(b, t) {
 }
 
 function billingStatus_(b, t) {
-  if (b.status === 'Cancelled') return 'Cancelled';
+  if (closed_(b)) return b.status;
   var amt = Number(b.amount_inr) || 0, got = Number(b.received_inr) || 0;
   if (amt > 0 && got >= amt) return 'Received';
   if (got > 0) return 'Partly paid';
@@ -56,7 +56,7 @@ function generateBilling_(t, serviceId) {
       // Every billing period gets its task: the units the fee covers (1 when none are given).
       var qty = Number(s.included_units) > 0 ? Number(s.included_units) : 1, past = b.period_end < t;
       appendRow_('Tasks', { client_id: s.client_id, service_id: s.service_id, billing_id: b.billing_id, type: s.service,
-        title: s.service + (s.campaign ? ' (' + s.campaign + ')' : '') + ' \u00b7 ' + MONTHS_SHORT_[Number(due.slice(5, 7)) - 1] + ' ' + due.slice(0, 4), package_qty: qty, delivered_qty: past ? qty : 0,
+        title: autoTitle_(s, due), package_qty: qty, delivered_qty: past ? qty : 0,
         start_date: b.period_start, end_date: b.period_end, assigned_to: '', status: past ? 'Done' : 'Open', link: '' }, SYSTEM_ACTOR, 'System');
       created.push({ billing: b, client: c, service: s });
       due = addMonths_(due, n);
@@ -89,7 +89,7 @@ function notifyMoneyPeople_(client, text, buttons) {
 function refreshStatuses_(t) {
   var turned = [], y = addDays_(t, -1);
   readRows_('Billing periods').forEach(function (b) {
-    if (b.status === 'Cancelled' || b.status === 'Received') return;
+    if (closed_(b) || b.status === 'Received') return;
     var s = billingStatus_(b, t);
     if (s !== b.status) systemUpdate_('Billing periods', b.billing_id, { status: s });
     if (balance_(b) > 0 && billingStage_(b, t) === 'Overdue' && billingStage_(b, y) === 'Pending') turned.push(b);
@@ -100,6 +100,7 @@ function refreshStatuses_(t) {
 function runRules_(t) {
   t = t || today_();
   var created = generateBilling_(t, null);
+  endFinished_(t);
   var turned = refreshStatuses_(t);
   return { created: created.length, turned_overdue: turned };
 }

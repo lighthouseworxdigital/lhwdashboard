@@ -23,11 +23,11 @@ function apiInvoice_(actor, p) {
   if (!b0) fail_('not_found', 'Billing period ' + p.billing_id + ' not found');
   var c = clientById_(b0.client_id);
   if (!c || (isSales_(actor) && c.salesperson !== actor.member_id)) fail_('not_found', 'Billing period ' + p.billing_id + ' not found');
-  if (b0.status === 'Cancelled') fail_('bad_value', p.billing_id + ' is cancelled');
+  if (closed_(b0)) fail_('bad_value', p.billing_id + ' is ' + b0.status.toLowerCase());
   var group = withLock_(function () {
     var month = b0.due_date.slice(0, 7);
     var rows = readRows_('Billing periods').filter(function (b) {
-      if (b.client_id !== b0.client_id || b.status === 'Cancelled') return false;
+      if (b.client_id !== b0.client_id || closed_(b)) return false;
       if (b0.invoice_no) return b.invoice_no === b0.invoice_no;
       return !b.invoice_no && b.due_date.slice(0, 7) === month;
     });

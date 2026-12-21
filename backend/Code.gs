@@ -74,7 +74,8 @@ var SCHEMA = {
    "Past overdue",
    "Partly paid",
    "Received",
-   "Cancelled"
+   "Cancelled",
+   "Declined"
   ],
   "payment_method": [
    "Bank",
@@ -519,6 +520,16 @@ var SCHEMA = {
       "invoice_date",
       "date",
       "Invoice date"
+     ],
+     [
+      "declined_on",
+      "date",
+      "Date the client declined this period, if they did"
+     ],
+     [
+      "decline_reason",
+      "text",
+      "Why they declined, optional"
      ]
     ]
    },
@@ -796,7 +807,7 @@ function allTables_() {
 }
 function isFinance_(table) { return tableSpec_(table).book === 'Finance'; }
 
-var BOOK_CACHE_ = {}, ROW_CACHE_ = {};
+var BOOK_CACHE_ = {}, ROW_CACHE_ = {}, HEAD_OK_ = {};
 function sheet_(table) {
   var ts = tableSpec_(table);
   var id = ts.book === 'Finance' ? prop_('FIN_ID') : prop_('OPS_ID');
@@ -895,6 +906,12 @@ function writeRow_(table, rowNum, rec) {
   // v1 put dropdown rules on columns that v2 uses for other things; the app checks values itself
   if (range.clearDataValidations) range.clearDataValidations();
   range.setValues([line]);
+  // columns added to the end of the schema get their heading without a new setup run
+  if (!HEAD_OK_[table]) {
+    var headRange = sh.getRange(1, 1, 1, line.length), names = spec.columns.map(function (c) { return c[0]; }), head = headRange.getDisplayValues()[0];
+    if (head[0] === names[0] && head.every(function (x, i) { return !x || x === names[i]; }) && head.join('|') !== names.join('|')) headRange.setValues([names]);
+    HEAD_OK_[table] = 1;
+  }
   delete ROW_CACHE_[table];
 }
 
@@ -1154,14 +1171,16 @@ function commitUpdate_(actor, table, rowNum, before, after, channel) {
 }
 
 // System updates (rules, jobs) skip permission checks but keep the log.
-function systemUpdate_(table, id, changes, channel) {
+function systemUpdate_(table, id, changes, channel) { return updateAs_(SYSTEM_ACTOR, table, id, changes, channel || 'System'); }
+
+function updateAs_(actor, table, id, changes, channel) {
   var row = findRow_(table, id);
   if (!row) return null;
   var before = clean_(row), after = clean_(row);
   for (var k in changes) after[k] = changes[k];
   if (JSON.stringify(before) === JSON.stringify(after)) return after;
   writeRow_(table, row._row, after);
-  log_(SYSTEM_ACTOR, channel || 'System', 'update', table, id, before, after);
+  log_(actor, channel, 'update', table, id, before, after);
   return after;
 }
 
@@ -1286,7 +1305,7 @@ function checkRules_(table, before, rec) {
     if (!rec.billing_id) fail_('bad_value', 'A payment needs a billing_id');
     if (!(Number(rec.amount_inr) > 0)) fail_('bad_value', 'amount_inr must be more than 0');
     var b = findRow_('Billing periods', rec.billing_id);
-    if (b && b.status === 'Cancelled') fail_('bad_value', rec.billing_id + ' is cancelled');
+    if (b && closed_(b)) fail_('bad_value', rec.billing_id + ' is ' + b.status.toLowerCase());
   }
   if (table === 'Costs' && !(Number(rec.amount_inr) > 0)) fail_('bad_value', 'amount_inr must be more than 0');
   if (table === 'Costs' && !rec.particular) fail_('bad_value', 'Say what the cost is (particular)');
@@ -1375,6 +1394,8 @@ function apiDecide_(actor, p) {
         result = systemUpdate_('Clients', cr.record_id, { approval: 'Approved' }, p._channel);
         readRows_('Services').forEach(function (s) { if (s.client_id === cr.record_id) generateBilling_(today_(), s.service_id); });
         log_(actor, p._channel, 'approve', 'Clients', cr.record_id, null, null);
+      } else if (proposed._op) {
+        result = applyContractRequest_(actor, cr, proposed, p._channel);
       } else if (cr.action === 'Create') {
         var requester = actorFromMember_(memberById_(cr.requested_by));
         var rec = buildRecord_(cr.table, proposed, requester);
@@ -1419,7 +1440,7 @@ function billingStage_(b, t) {
 }
 
 function billingStatus_(b, t) {
-  if (b.status === 'Cancelled') return 'Cancelled';
+  if (closed_(b)) return b.status;
   var amt = Number(b.amount_inr) || 0, got = Number(b.received_inr) || 0;
   if (amt > 0 && got >= amt) return 'Received';
   if (got > 0) return 'Partly paid';
@@ -1458,7 +1479,7 @@ function generateBilling_(t, serviceId) {
       // Every billing period gets its task: the units the fee covers (1 when none are given).
       var qty = Number(s.included_units) > 0 ? Number(s.included_units) : 1, past = b.period_end < t;
       appendRow_('Tasks', { client_id: s.client_id, service_id: s.service_id, billing_id: b.billing_id, type: s.service,
-        title: s.service + (s.campaign ? ' (' + s.campaign + ')' : '') + ' \u00b7 ' + MONTHS_SHORT_[Number(due.slice(5, 7)) - 1] + ' ' + due.slice(0, 4), package_qty: qty, delivered_qty: past ? qty : 0,
+        title: autoTitle_(s, due), package_qty: qty, delivered_qty: past ? qty : 0,
         start_date: b.period_start, end_date: b.period_end, assigned_to: '', status: past ? 'Done' : 'Open', link: '' }, SYSTEM_ACTOR, 'System');
       created.push({ billing: b, client: c, service: s });
       due = addMonths_(due, n);
@@ -1491,7 +1512,7 @@ function notifyMoneyPeople_(client, text, buttons) {
 function refreshStatuses_(t) {
   var turned = [], y = addDays_(t, -1);
   readRows_('Billing periods').forEach(function (b) {
-    if (b.status === 'Cancelled' || b.status === 'Received') return;
+    if (closed_(b) || b.status === 'Received') return;
     var s = billingStatus_(b, t);
     if (s !== b.status) systemUpdate_('Billing periods', b.billing_id, { status: s });
     if (balance_(b) > 0 && billingStage_(b, t) === 'Overdue' && billingStage_(b, y) === 'Pending') turned.push(b);
@@ -1502,6 +1523,7 @@ function refreshStatuses_(t) {
 function runRules_(t) {
   t = t || today_();
   var created = generateBilling_(t, null);
+  endFinished_(t);
   var turned = refreshStatuses_(t);
   return { created: created.length, turned_overdue: turned };
 }
@@ -1605,6 +1627,218 @@ function applyOpeningTo_(b, op) {
   return findRow_('Billing periods', b.billing_id);
 }
 
+/* ---------- contract changes: edit a period, decline it, end a contract, restart it ----------
+   Each action first builds a plan (checks everything, writes nothing). An Admin's plan is applied at
+   once; a Salesperson's is stored as a change request and planned again when an Admin approves it. */
+
+function closed_(b) { return b.status === 'Cancelled' || b.status === 'Declined'; }
+
+function dateParam_(name, v, fallback) {
+  var d = checkValue_('Billing periods', [name, 'date'], v === undefined || v === null || v === '' ? fallback : v);
+  if (d && addDays_(d, 0) !== d) fail_('bad_value', name + ' is not a real date: ' + d);
+  return d;
+}
+function yes_(v) { return v === true || v === 'true' || v === 'Yes'; }
+
+// Periods of a service that still count (not cancelled or declined), oldest first.
+function livePeriods_(serviceId) {
+  return readRows_('Billing periods').filter(function (b) { return b.service_id === serviceId && !closed_(b); })
+    .sort(function (a, b) { return a.period_start.localeCompare(b.period_start); });
+}
+function periodTasks_(billingId) {
+  return readRows_('Tasks').filter(function (x) { return x.billing_id === billingId && x.status !== 'Archived'; });
+}
+function autoTitle_(s, start) {
+  return s.service + (s.campaign ? ' (' + s.campaign + ')' : '') + ' \u00b7 ' + MONTHS_SHORT_[Number(start.slice(5, 7)) - 1] + ' ' + start.slice(0, 4);
+}
+function serviceLabel_(s) {
+  var c = clientById_(s.client_id);
+  return (c ? c.name + ', ' : '') + s.service + (s.campaign ? ' (' + s.campaign + ')' : '');
+}
+
+// True when no other service of this client carries on.
+function lastService_(services, s) {
+  return !services.some(function (x) { return x.client_id === s.client_id && x.service_id !== s.service_id && x.status !== 'Ended' && !x.end_date; });
+}
+
+// Moves a period, and its tasks with it. deliveryBy is optional: a deadline equal to the old end follows the new end.
+function movePeriod_(actor, s, b, next, deliveryBy, channel) {
+  updateAs_(actor, 'Billing periods', b.billing_id, next, channel);
+  periodTasks_(b.billing_id).forEach(function (x) {
+    var ch = { start_date: next.period_start };
+    if (x.title === autoTitle_(s, b.period_start)) ch.title = autoTitle_(s, next.period_start);
+    if (deliveryBy) ch.end_date = deliveryBy;
+    else if (!x.end_date || x.end_date === b.period_end || x.end_date < next.period_start) ch.end_date = next.period_end;
+    var after = updateAs_(actor, 'Tasks', x.task_id, ch, channel);
+    if (after.status === 'Open') pingAssignee_(clean_(x), after, actor);
+  });
+  refreshBilling_(b.billing_id);
+}
+
+function planEditPeriod_(b, p) {
+  if (closed_(b)) fail_('bad_value', b.billing_id + ' is ' + b.status.toLowerCase() + ' and cannot be edited');
+  var s = findRow_('Services', b.service_id);
+  if (!s) fail_('not_found', 'The service of ' + b.billing_id + ' no longer exists');
+  var next = { period_start: dateParam_('period_start', p.period_start, b.period_start), period_end: dateParam_('period_end', p.period_end, b.period_end),
+    due_date: dateParam_('due_date', p.due_date, b.due_date), amount_inr: p.amount_inr === undefined || p.amount_inr === '' ? Number(b.amount_inr) || 0 : checkValue_('Billing periods', ['amount_inr', 'number'], p.amount_inr) };
+  if (next.period_end < next.period_start) fail_('bad_value', 'The period ends before it starts');
+  if (!(next.amount_inr > 0)) fail_('bad_value', 'The fee must be more than 0');
+  if (next.amount_inr < (Number(b.received_inr) || 0)) fail_('bad_value', inr_(b.received_inr) + ' is already received for this period, so the fee cannot be less than that');
+  var deliveryBy = dateParam_('delivery_by', p.delivery_by, '');
+  if (deliveryBy && deliveryBy < next.period_start) fail_('bad_value', 'The delivery deadline is before the period starts');
+
+  var live = livePeriods_(s.service_id), later = live.filter(function (x) { return x.period_start > b.period_start; }), shift = yes_(p.shift_following);
+  if (!shift && later.length && next.period_start >= later[0].period_start) fail_('bad_value', 'The next period starts on ' + later[0].period_start + '. Tick "Shift the following periods too", or pick an earlier start.');
+  var show = {};
+  ['period_start', 'period_end', 'due_date', 'amount_inr'].forEach(function (k) { if (String(next[k]) !== String(b[k] === null ? '' : b[k])) show[k] = next[k]; });
+  if (deliveryBy && periodTasks_(b.billing_id).some(function (x) { return x.end_date !== deliveryBy; })) show.delivery_by = deliveryBy;
+  var params = { period_start: next.period_start, period_end: next.period_end, due_date: next.due_date, amount_inr: next.amount_inr, delivery_by: deliveryBy, shift_following: shift };
+  var summary = 'Edit billing period of ' + serviceLabel_(s) + ': ' + Object.keys(show).map(function (k) { return k.replace('_inr', '').replace(/_/g, ' ') + ' to ' + show[k]; }).join(', ') + (shift ? ', and shift the following periods' : '');
+  return { params: params, show: show, summary: summary, nothing: !Object.keys(show).length && !shift, apply: function (actor, channel) {
+    movePeriod_(actor, s, b, next, deliveryBy, channel);
+    var sv = {}, months = monthsIn_(s.contract_type), lastEnd = later.length ? later[later.length - 1].period_end : b.period_end, newLast = later.length ? lastEnd : next.period_end;
+    if (shift) {
+      var start = addDays_(next.period_end, 1);
+      later.forEach(function (x) {
+        var end = addDays_(addMonths_(start, months), -1);
+        movePeriod_(actor, s, x, { period_start: start, period_end: end, due_date: addDays_(start, daysBetween_(x.period_start, x.due_date)) }, '', channel);
+        newLast = end; start = addDays_(end, 1);
+      });
+      sv.next_due_date = start;
+    }
+    // a contract set to end with its last period still ends with it after the move
+    if (s.status !== 'Ended' && s.end_date && s.end_date === lastEnd && newLast !== lastEnd) { sv.end_date = newLast; sv.next_due_date = addDays_(newLast, 1); }
+    if (Object.keys(sv).length) updateAs_(actor, 'Services', s.service_id, sv, channel);
+    generateBilling_(today_(), s.service_id);
+    return { billing: clean_(findRow_('Billing periods', b.billing_id)), shifted: shift ? later.length : 0 };
+  } };
+}
+
+// Takes a period out of what is owed. Work already delivered stays on record; the rest of its task is closed.
+function closePeriod_(actor, b, on, reason, channel) {
+  updateAs_(actor, 'Billing periods', b.billing_id, { status: 'Declined', declined_on: on, decline_reason: reason }, channel);
+  periodTasks_(b.billing_id).forEach(function (x) {
+    var done = Number(x.delivered_qty) || 0;
+    updateAs_(actor, 'Tasks', x.task_id, done > 0 ? { package_qty: done, status: 'Done' } : { status: 'Archived' }, channel);
+  });
+}
+
+function setEndClient_(s, on) {
+  if (on) props_().setProperty('endclient_' + s.client_id, '1'); else props_().deleteProperty('endclient_' + s.client_id);
+}
+
+function planDecline_(b, p) {
+  if (closed_(b)) fail_('bad_value', b.billing_id + ' is already ' + b.status.toLowerCase());
+  var s = findRow_('Services', b.service_id);
+  if (!s) fail_('not_found', 'The service of ' + b.billing_id + ' no longer exists');
+  if (Number(b.received_inr) > 0) fail_('bad_value', inr_(b.received_inr) + ' is already received for this period, so it cannot be declined. End the contract after it instead.');
+  var live = livePeriods_(s.service_id), drop = live.filter(function (x) { return x.period_start >= b.period_start; });
+  var paid = drop.filter(function (x) { return Number(x.received_inr) > 0; })[0];
+  if (paid) fail_('bad_value', 'The client has paid for a later period (from ' + paid.period_start + '), so the contract cannot end here');
+  var on = dateParam_('date', p.date, today_()), reason = String(p.reason || '').trim();
+  if (on > today_()) fail_('bad_value', 'The date they declined cannot be in the future');
+  var before = live.filter(function (x) { return x.period_start < b.period_start; }).pop();
+  var end = before ? before.period_end : addDays_(b.period_start, -1);
+  if (end < s.start_date) end = s.start_date;
+  var over = !before || end < today_(), endClient = yes_(p.end_client);
+  return { params: { date: on, reason: reason, end_client: endClient }, show: { declined_on: on, decline_reason: reason },
+    summary: 'Declined: ' + serviceLabel_(s) + ', ' + inr_(b.amount_inr) + ' for ' + b.period_start + ' to ' + b.period_end + (reason ? ' (' + reason + ')' : '') + '. The contract ends' + (before ? ' on ' + end : '') + (endClient ? ' and the client is marked Ended' : ''),
+    apply: function (actor, channel) {
+      drop.forEach(function (x) { closePeriod_(actor, x, on, reason, channel); });
+      var next = addDays_(end, 1); if (b.period_start > next) next = b.period_start;
+      updateAs_(actor, 'Services', s.service_id, { end_date: end, next_due_date: next, status: over ? 'Ended' : s.status }, channel);
+      setEndClient_(s, endClient);
+      finishClients_(channel);
+      return { declined: drop.map(function (x) { return x.billing_id; }), service: clean_(findRow_('Services', s.service_id)) };
+    } };
+}
+
+function planEndService_(s, p) {
+  if (s.status === 'Ended') fail_('bad_value', s.service_id + ' has already ended');
+  var end = dateParam_('end_date', p.end_date, today_());
+  if (end < s.start_date) fail_('bad_value', 'The last day is before the contract started (' + s.start_date + ')');
+  var drop = livePeriods_(s.service_id).filter(function (x) { return x.period_start > end; });
+  var paid = drop.filter(function (x) { return Number(x.received_inr) > 0; }).pop();
+  if (paid) fail_('bad_value', inr_(paid.received_inr) + ' is already received for the period from ' + paid.period_start + ', so the last day must be on or after that date');
+  var reason = String(p.reason || '').trim(), endClient = yes_(p.end_client);
+  return { params: { end_date: end, reason: reason, end_client: endClient }, show: { end_date: end },
+    summary: 'End contract: ' + serviceLabel_(s) + ', last day ' + end + (reason ? ' (' + reason + ')' : '') + (endClient ? ', and mark the client Ended' : ''),
+    apply: function (actor, channel) {
+      drop.forEach(function (x) { closePeriod_(actor, x, today_(), reason || 'Contract ended on ' + end, channel); });
+      updateAs_(actor, 'Services', s.service_id, { end_date: end, next_due_date: drop.length ? drop[0].period_start : s.next_due_date }, channel);
+      setEndClient_(s, endClient);
+      generateBilling_(today_(), s.service_id);
+      endFinished_(today_(), channel);
+      return { declined: drop.map(function (x) { return x.billing_id; }), service: clean_(findRow_('Services', s.service_id)) };
+    } };
+}
+
+function planRestart_(s, p) {
+  if (s.status !== 'Ended' && !s.end_date) fail_('bad_value', s.service_id + ' is still running');
+  var last = livePeriods_(s.service_id).pop(), start = dateParam_('start_date', p.start_date, today_());
+  if (start < s.start_date) fail_('bad_value', 'The restart is before the contract first started (' + s.start_date + ')');
+  if (last && start <= last.period_end) fail_('bad_value', 'The last period runs to ' + last.period_end + '; pick a later date');
+  return { params: { start_date: start }, show: { start_date: start }, summary: 'Restart: ' + serviceLabel_(s) + ' from ' + start,
+    apply: function (actor, channel) {
+      setEndClient_(s, false);
+      var c = clientById_(s.client_id);
+      if (c && c.status !== 'Active') updateAs_(actor, 'Clients', c.client_id, { status: 'Active' }, channel);
+      updateAs_(actor, 'Services', s.service_id, { status: 'Active', end_date: '', next_due_date: start }, channel);
+      generateBilling_(today_(), s.service_id);
+      return { service: clean_(findRow_('Services', s.service_id)) };
+    } };
+}
+
+// Marks services Ended once their last day has passed, then their clients where that was asked for.
+function endFinished_(t, channel) {
+  readRows_('Services').forEach(function (s) {
+    if (s.status !== 'Ended' && s.end_date && s.end_date < t) systemUpdate_('Services', s.service_id, { status: 'Ended' }, channel);
+  });
+  finishClients_(channel);
+}
+
+function finishClients_(channel) {
+  Object.keys(props_().getProperties()).forEach(function (k) {
+    if (k.indexOf('endclient_') !== 0) return;
+    var id = k.slice(10);
+    if (readRows_('Services').some(function (s) { return s.client_id === id && s.status !== 'Ended'; })) return;
+    props_().deleteProperty(k);
+    systemUpdate_('Clients', id, { status: 'Ended' }, channel);
+  });
+}
+
+var CONTRACT_OPS = {
+  edit_period: { table: 'Billing periods', id: 'billing_id', plan: planEditPeriod_ },
+  decline_period: { table: 'Billing periods', id: 'billing_id', plan: planDecline_ },
+  end_service: { table: 'Services', id: 'service_id', plan: planEndService_ },
+  restart_service: { table: 'Services', id: 'service_id', plan: planRestart_ }
+};
+
+function contractAction_(name) {
+  return function (actor, p) {
+    needMoney_(actor);
+    var op = CONTRACT_OPS[name];
+    return withLock_(function () {
+      var row = findRow_(op.table, p[op.id]);
+      if (!row || (!isAdmin_(actor) && !ownsClient_(actor, row.client_id))) fail_('not_found', op.table + ' ' + p[op.id] + ' not found');
+      var plan = op.plan(row, p);
+      if (plan.nothing) return { unchanged: true };
+      if (isAdmin_(actor)) return plan.apply(actor, p._channel);
+      var proposed = JSON.parse(JSON.stringify(plan.show));
+      proposed._op = name; proposed._params = plan.params;
+      return requestResult_(makeRequest_(actor, op.table, 'Update', p[op.id], proposed, plan.summary, p._channel));
+    });
+  };
+}
+
+// An approved request is planned again, since things may have changed while it waited.
+function applyContractRequest_(actor, cr, proposed, channel) {
+  var op = CONTRACT_OPS[proposed._op], row = op && findRow_(op.table, cr.record_id);
+  if (!row) fail_('not_found', cr.table + ' ' + cr.record_id + ' no longer exists');
+  op.plan(row, proposed._params || {}).apply(actor, channel);
+  return findRow_(op.table, cr.record_id);
+}
+
 /* ---------- screen data: one call per screen, already cut to the caller's role ---------- */
 
 function curMonth_() { return today_().slice(0, 7); }
@@ -1634,8 +1868,17 @@ function billingView_(D, b) {
   return { billing_id: b.billing_id, client_id: b.client_id, client_name: c.name || b.client_id, phone: c.phone || '', salesperson: D.team[c.salesperson] || '',
     service_id: b.service_id, service: s.service || '', campaign: s.campaign || '', contract_type: s.contract_type || '',
     period_start: b.period_start, period_end: b.period_end, due_date: b.due_date, amount_inr: Number(b.amount_inr) || 0,
-    received_inr: Number(b.received_inr) || 0, balance_inr: b.status === 'Cancelled' ? 0 : balance_(b), status: billingStatus_(b, D.t),
-    stage: billingStage_(b, D.t), invoice_no: b.invoice_no || '', invoice_date: b.invoice_date || '' };
+    received_inr: Number(b.received_inr) || 0, balance_inr: closed_(b) ? 0 : balance_(b), status: billingStatus_(b, D.t),
+    stage: billingStage_(b, D.t), invoice_no: b.invoice_no || '', invoice_date: b.invoice_date || '',
+    declined_on: b.declined_on || '', decline_reason: b.decline_reason || '', delivery_by: deadlineOf_(D, b.billing_id),
+    can_decline: !closed_(b) && !D.billing.some(function (x) { return x.service_id === b.service_id && !closed_(x) && x.period_start >= b.period_start && Number(x.received_inr) > 0; }),
+    last_service: !!s.service_id && lastService_(D.services, s) };
+}
+
+// Delivery deadline of the task a billing period created.
+function deadlineOf_(D, billingId) {
+  if (!D.deadlines) { D.deadlines = {}; D.tasks.forEach(function (x) { if (x.billing_id && x.status !== 'Archived') D.deadlines[x.billing_id] = x.end_date || ''; }); }
+  return D.deadlines[billingId] || '';
 }
 
 function taskView_(D, x) {
@@ -1661,7 +1904,7 @@ function deliveryLine_(D, x) {
 }
 function otherCostsIn_(D, m) { return sum_(D.costs, function (c) { return costInMonth_(c, m); }); }
 function costsIn_(D, m) { return otherCostsIn_(D, m) + deliveryIn_(D, m); }
-function openBilling_(D) { return D.billing.filter(function (b) { return D.live[b.client_id] && b.status !== 'Cancelled' && balance_(b) > 0; }); }
+function openBilling_(D) { return D.billing.filter(function (b) { return D.live[b.client_id] && !closed_(b) && balance_(b) > 0; }); }
 
 /* ---------- Home ---------- */
 
@@ -1734,7 +1977,7 @@ function apiFees_(actor, p) {
   if (!/^\d{4}-\d{2}$/.test(m)) fail_('bad_value', 'month must look like 2026-12');
   var rows = [], tot = { billed: 0, collected: collectedIn_(D, m), pending: 0, overdue: 0, past_overdue: 0, collected_year: collectedIn_(D, m.slice(0, 4)) };
   D.billing.forEach(function (b) {
-    if (!D.live[b.client_id] || b.status === 'Cancelled') return;
+    if (!D.live[b.client_id] || closed_(b)) return;
     var dm = b.due_date.slice(0, 7), v;
     if (dm === m) {
       v = billingView_(D, b); v.group = 'This month'; tot.billed += v.amount_inr;
@@ -1793,7 +2036,7 @@ function apiCalendar_(actor, p) {
   var D = data_(actor), y = String(p.year || today_().slice(0, 4));
   var months = yearMonths_(y).map(function (mm) {
     var o = { month: mm, collected: collectedIn_(D, mm),
-      billed: sum_(D.billing.filter(function (b) { return D.live[b.client_id] && b.status !== 'Cancelled' && b.due_date.slice(0, 7) === mm; }), 'amount_inr') };
+      billed: sum_(D.billing.filter(function (b) { return D.live[b.client_id] && !closed_(b) && b.due_date.slice(0, 7) === mm; }), 'amount_inr') };
     if (isAdmin_(actor)) { o.delivery = deliveryIn_(D, mm); o.costs = otherCostsIn_(D, mm) + o.delivery; o.profit = o.collected - o.costs; }
     return o;
   });
@@ -1813,10 +2056,10 @@ function apiClients_(actor, p) {
     if (!seesMoney_(actor)) return { client_id: id, name: c.name, status: c.status, city: c.city };
     var svcs = D.services.filter(function (s) { return s.client_id === id; });
     var mv = sum_(svcs.filter(function (s) { return s.status === 'Active'; }), serviceMonthly_);
-    var open = D.billing.filter(function (b) { return b.client_id === id && b.status !== 'Cancelled' && balance_(b) > 0; });
+    var open = D.billing.filter(function (b) { return b.client_id === id && !closed_(b) && balance_(b) > 0; });
     var worst = '', due = 0;
     open.forEach(function (b) { var st = billingStage_(b, D.t); due += balance_(b); if ((STAGE_RANK[st] || 0) > (STAGE_RANK[worst] || 0)) worst = st; });
-    var next = svcs.filter(function (s) { return s.status === 'Active'; }).map(function (s) { return s.next_due_date; }).sort()[0] || '';
+    var next = svcs.filter(function (s) { return s.status === 'Active' && !(s.end_date && s.next_due_date > s.end_date); }).map(function (s) { return s.next_due_date; }).sort()[0] || '';
     var o = clean_(c);
     o.salesperson_name = D.team[c.salesperson] || ''; o.monthly_value = mv; o.anchor = isAnchor_(mv);
     o.services = svcs.filter(function (s) { return s.status === 'Active'; }).map(function (s) { return s.service + (s.campaign ? ' (' + s.campaign + ')' : ''); });
@@ -1836,7 +2079,7 @@ function apiClient_(actor, p) {
     reminders: readRows_('Reminders').filter(function (r) { return r.client_id === c.client_id && r.status !== 'Archived' && (isAdmin_(actor) || r.owner === actor.member_id || isSales_(actor)); }).map(clean_) };
   if (!seesMoney_(actor)) return out;
   out.client.salesperson_name = D.team[c.salesperson] || '';
-  out.services = D.services.filter(function (s) { return s.client_id === c.client_id; }).map(function (s) { var o = clean_(s); o.monthly_value = serviceMonthly_(s); return o; });
+  out.services = D.services.filter(function (s) { return s.client_id === c.client_id; }).map(function (s) { var o = clean_(s); o.monthly_value = serviceMonthly_(s); o.last_service = lastService_(D.services, s); return o; });
   out.monthly_value = sum_(out.services.filter(function (s) { return s.status === 'Active'; }), 'monthly_value');
   out.anchor = isAnchor_(out.monthly_value);
   out.billing = D.billing.filter(function (b) { return b.client_id === c.client_id; }).map(function (b) { return billingView_(D, b); })
@@ -1956,6 +2199,8 @@ var ACTIONS = {
   list: apiList_, get: apiGet_, create: apiCreate_, update: apiUpdate_, archive: apiArchive_, delete: apiDelete_,
   dashboard: apiDashboard_, clients: apiClients_, client: apiClient_, fees: apiFees_, record_payment: apiRecordPayment_,
   tasks: apiTasks_, deliver: apiDeliver_, costs: apiCosts_, calendar: apiCalendar_, summary: apiSummary_,
+  edit_period: contractAction_('edit_period'), decline_period: contractAction_('decline_period'),
+  end_service: contractAction_('end_service'), restart_service: contractAction_('restart_service'),
   approvals: apiApprovals_, decide: apiDecide_,
   invoice: function (a, p) { return apiInvoice_(a, p); },
   run_rules: function (a) { needAdmin_(a); return withLock_(function () { var r = runRules_(); return { created: r.created, turned_overdue: r.turned_overdue.length }; }); },
@@ -2351,11 +2596,11 @@ function apiInvoice_(actor, p) {
   if (!b0) fail_('not_found', 'Billing period ' + p.billing_id + ' not found');
   var c = clientById_(b0.client_id);
   if (!c || (isSales_(actor) && c.salesperson !== actor.member_id)) fail_('not_found', 'Billing period ' + p.billing_id + ' not found');
-  if (b0.status === 'Cancelled') fail_('bad_value', p.billing_id + ' is cancelled');
+  if (closed_(b0)) fail_('bad_value', p.billing_id + ' is ' + b0.status.toLowerCase());
   var group = withLock_(function () {
     var month = b0.due_date.slice(0, 7);
     var rows = readRows_('Billing periods').filter(function (b) {
-      if (b.client_id !== b0.client_id || b.status === 'Cancelled') return false;
+      if (b.client_id !== b0.client_id || closed_(b)) return false;
       if (b0.invoice_no) return b.invoice_no === b0.invoice_no;
       return !b.invoice_no && b.due_date.slice(0, 7) === month;
     });
@@ -2614,7 +2859,7 @@ function freshStart() {
     ['Projects', 'Deliverables'].forEach(function (t) { clear(books.Operations, t); });
     ['Contracts', 'Invoices', 'Expenses'].forEach(function (t) { clear(books.Finance, t); });
     var all = props_().getProperties();
-    Object.keys(all).forEach(function (k) { if (/^opening_|^inv_seq_/.test(k)) props_().deleteProperty(k); });
+    Object.keys(all).forEach(function (k) { if (/^opening_|^inv_seq_|^endclient_/.test(k)) props_().deleteProperty(k); });
   });
   console.log('Done. Everything is cleared; the next client you add will be CL-001.');
 }

@@ -439,7 +439,7 @@
       var d = r[0], c = d.client; clear(v);
       var back = h('button', { class: 'btn ghost small', onclick: function () { go('clients'); } }, '\u2190 All clients');
       setTop(c.name, [seesMoney() ? h('button', { class: 'btn', onclick: function () { editRecord('Clients', c, render); } }, 'Edit') : ''].filter(Boolean),
-        [d.anchor ? 'Anchor client' : seesMoney() ? 'Regular client' : '', c.salesperson_name ? 'held by ' + c.salesperson_name : '', c.city].filter(Boolean).join(' \u00b7 '));
+        [c.status && c.status !== 'Active' ? c.status : '', d.anchor ? 'Anchor client' : seesMoney() ? 'Regular client' : '', c.salesperson_name ? 'held by ' + c.salesperson_name : '', c.city].filter(Boolean).join(' \u00b7 '));
       v.appendChild(back);
       if (c.approval === 'Awaiting') v.appendChild(h('div', { class: 'notice' }, 'This client is waiting for an Admin\'s approval. It is left out of totals until then.'));
       if (c.approval === 'Rejected') v.appendChild(h('div', { class: 'notice bad' }, 'An Admin rejected this client. See My requests for the reason.'));
@@ -461,13 +461,15 @@
       var svc = d.services.map(function (s) {
         return h('li', { class: 'row tap', onclick: function () { editRecord('Services', s, render); } },
           h('div', { class: 'main' }, h('div', { class: 't' }, s.service + (s.campaign ? ' \u00b7 ' + s.campaign : '')),
-            h('div', { class: 's' }, inr(s.amount_inr) + ' ' + s.contract_type.toLowerCase() + (s.contract_type !== 'Monthly' ? ' (' + inr(s.monthly_value) + '/mo)' : '') + (s.included_units ? ' \u00b7 ' + s.included_units + ' ' + s.unit + (Number(s.included_units) === 1 ? '' : 's') : '') + ' \u00b7 next due ' + nice(s.next_due_date) + (s.end_date ? ' \u00b7 ends ' + nice(s.end_date) : ''))),
-          h('div', { class: 'end' }, pill(s.status)));
+            h('div', { class: 's' }, inr(s.amount_inr) + ' ' + s.contract_type.toLowerCase() + (s.contract_type !== 'Monthly' ? ' (' + inr(s.monthly_value) + '/mo)' : '') + (s.included_units ? ' \u00b7 ' + s.included_units + ' ' + s.unit + (Number(s.included_units) === 1 ? '' : 's') : '') + (s.status === 'Ended' || (s.end_date && s.next_due_date > s.end_date) ? '' : ' \u00b7 next due ' + nice(s.next_due_date)) + (s.end_date ? (s.status === 'Ended' ? ' \u00b7 ended ' : ' \u00b7 ends ') + nice(s.end_date) : ''))),
+          h('div', { class: 'end svc-end' }, pill(s.status),
+            s.status === 'Ended' || s.end_date ? h('button', { class: 'btn small', onclick: function (e) { e.stopPropagation(); restartForm(s, c, d.billing); } }, 'Restart') : '',
+            s.status === 'Ended' ? '' : h('button', { class: 'btn small', onclick: function (e) { e.stopPropagation(); endForm(s, c); } }, s.end_date ? 'Change last day' : 'End contract')));
       });
       v.appendChild(card('Services', list(svc, 'No services yet.'), h('button', { class: 'btn small', onclick: function () { serviceForm(c); } }, '+ Add service')));
 
       var tdy = todayIso();
-      var curP = d.billing.filter(function (b) { return b.period_start <= tdy && b.period_end >= tdy; });
+      var curP = d.billing.filter(function (b) { return !isClosed(b) && b.period_start <= tdy && b.period_end >= tdy; });
       var allP = sumPeriods(d.billing);
       v.appendChild(card('Collected and pending', h('div', { class: 'psum-grid' },
         summaryBlock('Current period', sumPeriods(curP), curP.length ? curP.length + ' service' + (curP.length === 1 ? '' : 's') + ' running now' : 'nothing running today'),
@@ -512,7 +514,7 @@
   }
   // Totals for a set of periods: billed, collected against them, still pending.
   function sumPeriods(rows) {
-    return rows.filter(function (b) { return b.status !== 'Cancelled'; }).reduce(function (t, b) {
+    return rows.filter(function (b) { return !isClosed(b); }).reduce(function (t, b) {
       t.billed += Number(b.amount_inr) || 0; t.collected += Number(b.received_inr) || 0; t.pending += Number(b.balance_inr) || 0; t.count++; return t;
     }, { billed: 0, collected: 0, pending: 0, count: 0 });
   }
@@ -526,22 +528,104 @@
       progress(t.collected, t.billed));
   }
 
+  function isClosed(b) { return b.status === 'Cancelled' || b.status === 'Declined'; }
+
   function billingTable(rows, client, after) {
     if (!rows.length) return h('div', { class: 'empty' }, 'Billing periods appear here automatically from each service.');
     return h('ul', { class: 'list' }, rows.map(function (b) {
       return h('li', { class: 'row bill-row' },
         h('div', { class: 'main' },
           h('div', { class: 't' }, (b.client_name && !client ? b.client_name + ' \u00b7 ' : '') + b.service + (b.campaign ? ' \u00b7 ' + b.campaign : '')),
-          h('div', { class: 's' }, nice(b.period_start) + ' to ' + nice(b.period_end) + ' \u00b7 due ' + nice(b.due_date) + (b.invoice_no ? ' \u00b7 ' + b.invoice_no : ''))),
-        billFigures(b.amount_inr, b.received_inr, b.balance_inr),
+          h('div', { class: 's' }, nice(b.period_start) + ' to ' + nice(b.period_end) + ' \u00b7 due ' + nice(b.due_date) + (b.invoice_no ? ' \u00b7 ' + b.invoice_no : '')),
+          b.status === 'Declined' ? h('div', { class: 's' }, 'Declined ' + nice(b.declined_on) + (b.decline_reason ? ': ' + b.decline_reason : '') + ' \u00b7 ' + inr(b.amount_inr) + ' not owed') : ''),
+        isClosed(b) ? '' : billFigures(b.amount_inr, b.received_inr, b.balance_inr),
         pill(b.status),
-        h('div', { class: 'bill-actions' },
+        isClosed(b) ? '' : h('div', { class: 'bill-actions' },
+          h('button', { class: 'btn small', onclick: function () { periodForm(b, after); } }, 'Edit'),
+          b.can_decline ? h('button', { class: 'btn small', onclick: function () { declineForm(b, after); } }, 'Mark declined') : '',
           b.balance_inr ? h('button', { class: 'btn small primary', onclick: function () { paymentForm(b, after); } }, 'Record payment') : '',
           h('button', { class: 'btn small', title: 'Invoice PDF', onclick: function (e) { makeInvoice(b, e.currentTarget); } }, h('span', { html: ICON.doc }), 'Invoice'),
           b.balance_inr && b.phone ? h('a', { class: 'btn small', target: '_blank', rel: 'noopener', title: 'Send a WhatsApp reminder',
             href: waLink(b.phone, 'Hello, a gentle reminder from Lighthouseworx Digital: ' + inr(b.balance_inr) + ' is due for ' + b.service + (b.campaign ? ' (' + b.campaign + ')' : '') + ', ' + nice(b.period_start) + ' to ' + nice(b.period_end) + (b.invoice_no ? ', invoice ' + b.invoice_no : '') + '. Thank you!') },
             h('span', { html: ICON.chat }), 'Remind') : ''));
     }));
+  }
+
+  /* ---------- contract changes: edit a period, declined, end, restart ---------- */
+  var CONTRACT_MONTHS = { Monthly: 1, Quarterly: 3, 'Six-monthly': 6, Yearly: 12 };
+
+  function contractSave(text, action, params, done, after, cls) {
+    var btn = h('button', { class: 'btn ' + (cls || 'primary'), onclick: function () {
+      btn.disabled = true;
+      api(action, params()).then(function (res) { closeSheet(); saved(res, done); loadMaps().then(after || render); })
+        .catch(function (e) { btn.disabled = false; toast(e.message); });
+    } }, isSales() ? 'Send for approval' : text);
+    return h('div', { class: 'form-actions' }, h('button', { class: 'btn', onclick: closeSheet }, 'Cancel'), btn);
+  }
+  // Shown only when no other service of the client carries on.
+  function endClientSelect(name, last) {
+    var sel = h('select', {}, h('option', { value: 'No' }, 'No, keep the client Active'), h('option', { value: 'Yes' }, 'Yes, mark the client as Ended'));
+    return { value: function () { return last ? sel.value : 'No'; },
+      field: last ? fieldWrap(name + ' has no other running service. Mark the client as Ended too?', sel, 'Takes effect once the last day has passed. Their history and any money owed stay on record.') : '' };
+  }
+
+  function periodForm(b, after) {
+    var start = h('input', { type: 'date', value: b.period_start }), end = h('input', { type: 'date', value: b.period_end }),
+      due = h('input', { type: 'date', value: b.due_date }), deliver = h('input', { type: 'date', value: b.delivery_by || b.period_end }),
+      amt = h('input', { type: 'number', inputmode: 'numeric', value: b.amount_inr }), shift = h('input', { type: 'checkbox' });
+    var touched = {}, gap = Math.round((new Date(b.due_date) - new Date(b.period_start)) / 864e5), own = b.delivery_by && b.delivery_by !== b.period_end;
+    due.addEventListener('input', function () { touched.due = 1; }); deliver.addEventListener('input', function () { touched.deliver = 1; });
+    var followEnd = function () { if (!touched.deliver && !own) deliver.value = end.value; };
+    end.addEventListener('input', function () { touched.end = 1; followEnd(); });
+    start.addEventListener('input', function () {
+      if (!start.value) return;
+      if (!touched.end) end.value = addDays(addMonthsIso(start.value, CONTRACT_MONTHS[b.contract_type] || 1), -1);
+      if (!touched.due) due.value = addDays(start.value, gap);
+      followEnd();
+    });
+    openSheet('Edit billing period', [
+      h('p', { class: 'muted' }, (b.client_name ? b.client_name + ' \u00b7 ' : '') + b.service + (b.campaign ? ' \u00b7 ' + b.campaign : '')),
+      h('div', { class: 'two-col' }, fieldWrap('Period starts', start), fieldWrap('Period ends', end)),
+      h('div', { class: 'two-col' }, fieldWrap('Payment due', due), fieldWrap('Deliver by', deliver, 'Deadline of the task for this period')),
+      fieldWrap('Fee for this period (\u20b9)', amt, b.received_inr ? inr(b.received_inr) + ' already received' : 'Changes this period only'),
+      h('label', { class: 'check-line' }, shift, h('span', {}, 'Shift the following periods too', h('small', { class: 'muted', style: 'display:block' }, 'The next period starts the day after this one ends, and so on.'))),
+      b.invoice_no ? h('p', { class: 'muted small' }, 'Invoice ' + b.invoice_no + ' is already made. Press Invoice again afterwards for a PDF with the changes.') : '',
+      contractSave('Save', 'edit_period', function () {
+        return { billing_id: b.billing_id, period_start: start.value, period_end: end.value, due_date: due.value, amount_inr: amt.value, delivery_by: deliver.value, shift_following: shift.checked };
+      }, 'Period saved', after)]);
+  }
+
+  function declineForm(b, after) {
+    var date = h('input', { type: 'date', value: todayIso(), max: todayIso() }), why = h('input', { type: 'text', placeholder: 'e.g. Budget, moved in-house (optional)' });
+    var ec = endClientSelect(b.client_name, b.last_service);
+    openSheet('Client declined this period', [
+      h('p', {}, h('strong', {}, b.client_name + ' \u00b7 ' + b.service + (b.campaign ? ' \u00b7 ' + b.campaign : '')), h('br'), nice(b.period_start) + ' to ' + nice(b.period_end) + ' \u00b7 ' + inr(b.amount_inr)),
+      h('p', { class: 'muted' }, 'This fee, and any later period of this service, is no longer owed, and the tasks for them are closed. The ' + b.service + ' contract ends with the period before this one. Earlier unpaid fees stay owed.'),
+      h('div', { class: 'two-col' }, fieldWrap('Declined on', date), fieldWrap('Reason', why)),
+      ec.field,
+      contractSave('Mark declined and end contract', 'decline_period', function () { return { billing_id: b.billing_id, date: date.value, reason: why.value, end_client: ec.value() }; }, 'Declined, contract ends', after, 'danger')]);
+  }
+
+  function endForm(s, c) {
+    var date = h('input', { type: 'date', value: s.end_date || todayIso() }), why = h('input', { type: 'text', placeholder: 'Optional' });
+    var ec = endClientSelect(c.name, s.last_service);
+    openSheet('End contract', [
+      h('p', {}, h('strong', {}, c.name + ' \u00b7 ' + s.service + (s.campaign ? ' \u00b7 ' + s.campaign : ''))),
+      h('p', { class: 'muted' }, 'Work continues until the last day. Unpaid periods that start after it are dropped; everything before it stays owed.'),
+      h('div', { class: 'two-col' }, fieldWrap('Last day', date), fieldWrap('Reason', why)),
+      ec.field,
+      contractSave('End contract', 'end_service', function () { return { service_id: s.service_id, end_date: date.value, reason: why.value, end_client: ec.value() }; }, 'Contract end saved', render, 'danger')]);
+  }
+
+  function restartForm(s, c, billing) {
+    var last = billing.filter(function (b) { return b.service_id === s.service_id && !isClosed(b); }).map(function (b) { return b.period_end; }).sort().pop();
+    var first = last && last >= todayIso() ? addDays(last, 1) : todayIso();
+    var date = h('input', { type: 'date', value: first, min: last ? addDays(last, 1) : null });
+    openSheet('Restart contract', [
+      h('p', {}, h('strong', {}, c.name + ' \u00b7 ' + s.service + (s.campaign ? ' \u00b7 ' + s.campaign : ''))),
+      h('p', { class: 'muted' }, 'A new ' + s.contract_type.toLowerCase() + ' cycle of ' + inr(s.amount_inr) + ' begins on this date. The history stays as it is.' + (c.status !== 'Active' ? ' The client becomes Active again.' : '')),
+      fieldWrap('Restarts on', date),
+      contractSave('Restart', 'restart_service', function () { return { service_id: s.service_id, start_date: date.value }; }, 'Contract restarted', render)]);
   }
 
   function paymentForm(b, after) {
@@ -950,7 +1034,7 @@
           if (/_inr$/.test(k)) return inr(val);
           if (k === 'client_id') return cname(val);
           if (k === 'salesperson' || k === 'assigned_to' || k === 'owner') return mname(val);
-          if (/date$/.test(k)) return nice(String(val));
+          if (/date$|^period_|_by$|_on$/.test(k)) return nice(String(val));
           return String(val);
         };
         var fields = Object.keys(r.proposed).filter(function (k) { return r.proposed[k] !== '' && !skip[k] && k.charAt(0) !== '_'; });
@@ -1091,7 +1175,7 @@
   }
   var HIDE_FIELDS = { approval: 1, billing_id: 1, received_inr: 1 };
   var DELETABLE = { Clients: 1, Services: 1, Payments: 1, Tasks: 1, Reminders: 1, Costs: 1, 'Cost rates': 1, 'Billing periods': 1 };
-  var ARCHIVABLE = { Clients: 1, Services: 1, Tasks: 1, Reminders: 1, Team: 1, 'Billing periods': 1 };
+  var ARCHIVABLE = { Clients: 1, Tasks: 1, Reminders: 1, Team: 1, 'Billing periods': 1 };
 
   function editRecord(table, rec, after, preset) {
     var spec = S.meta.tables[table];
@@ -1101,10 +1185,12 @@
     var fields = spec.columns.filter(function (c) {
       if (c[0] === idCol || HIDE_FIELDS[c[0]]) return false;
       if (table === 'Clients' && c[0] === 'salesperson' && !isAdmin()) return false;
+      // ending and restarting have their own buttons, which also settle the billing periods
+      if (table === 'Services' && !isNew && (c[0] === 'end_date' || (c[0] === 'status' && rec.status === 'Ended'))) return false;
       return true;
     }).map(function (c) {
       var name = c[0], typ = c[1], el;
-      if (typ.indexOf('list:') === 0) el = h('select', {}, h('option', { value: '' }, '\u2013'), S.meta.lists[typ.slice(5)].map(function (o) { return h('option', { value: o }, o); }));
+      if (typ.indexOf('list:') === 0) el = h('select', {}, h('option', { value: '' }, '\u2013'), S.meta.lists[typ.slice(5)].filter(function (o) { return !(table === 'Services' && name === 'status' && o === 'Ended'); }).map(function (o) { return h('option', { value: o }, o); }));
       else if (typ === 'ref:Clients' || typ === 'ref:Team') {
         var map = S.maps[typ.slice(4)];
         el = h('select', {}, h('option', { value: '' }, '\u2013'), Object.keys(map).map(function (k) { return [k, map[k].name]; }).sort(function (a, b) { return String(a[1]).localeCompare(String(b[1])); }).map(function (o) { return h('option', { value: o[0] }, o[1]); }));

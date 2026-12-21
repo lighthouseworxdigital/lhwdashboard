@@ -9,7 +9,7 @@
     "contract_type": ["Monthly", "Quarterly", "Six-monthly", "Yearly"],
     "service_status": ["Active", "Paused", "Ended"],
     "unit": ["post", "reel", "video", "shoot", "campaign", "month", "item"],
-    "billing_status": ["Upcoming", "Pending", "Overdue", "Past overdue", "Partly paid", "Received", "Cancelled"],
+    "billing_status": ["Upcoming", "Pending", "Overdue", "Past overdue", "Partly paid", "Received", "Cancelled", "Declined"],
     "payment_method": ["Bank", "UPI", "Cash", "Other"],
     "task_status": ["Open", "Done", "Archived"],
     "cost_cycle": ["Monthly", "Yearly", "One-time"],
@@ -124,7 +124,9 @@
           ["received_inr", "number", "Paid so far (sum of payments)"],
           ["status", "list:billing_status", "Kept up to date by the data link"],
           ["invoice_no", "text", "LWX/yyyy/mm/001 once an invoice is made"],
-          ["invoice_date", "date", "Invoice date"]
+          ["invoice_date", "date", "Invoice date"],
+          ["declined_on", "date", "Date the client declined this period, if they did"],
+          ["decline_reason", "text", "Why they declined, optional"]
         ]
       },
       "Payments": {

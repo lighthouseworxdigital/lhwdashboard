@@ -352,4 +352,99 @@ ok('old v1 dropdown rules are cleared before a row is written', () => {
   assert(e3.ops.sheets.Clients.validated > before, 'write clears its row');
 });
 
+ok('contracts: edit a period, shift, decline, end, restart', () => {
+  const { load } = require('./harness');
+  const e4 = load(); const C4 = e4.ctx;
+  // an older sheet without the new columns gets their headings on the first write
+  e4.fin.sheets['Billing periods'].grid[0].length = 11;
+  const logs = []; const o = console.log; console.log = x => logs.push(String(x)); C4.setup(); console.log = o;
+  e4.fin.sheets['Billing periods'].grid[0].length = 11;
+  const key = logs.find(l => /OWNER ACCESS KEY/.test(l)).split(': ').pop();
+  const go = (action, params, k = key) => out(C4.doPost({ postData: { contents: JSON.stringify({ key: k, action, params, channel: 'App' }) }, parameter: {} }));
+  const d = n => C4.addDays_(t, n), end1 = s => C4.addDays_(C4.addMonths_(s, 1), -1);
+  const periods = sid => must(go('list', { table: 'Billing periods', filter: { service_id: sid } })).rows;
+  const taskOf = b => must(go('list', { table: 'Tasks', filter: { billing_id: b.billing_id } })).rows[0];
+  const svc = id => must(go('get', { table: 'Services', id }));
+  const start = C4.addDays_(C4.addMonths_(d(5), -1), 0);   // the next period starts in about 5 days, so it exists already
+  const add = (cid, service) => must(go('create', { table: 'Services', record: { client_id: cid, service, amount_inr: 10000, included_units: 4, unit: 'reel', start_date: start } }));
+  must(go('create', { table: 'Team', record: { name: 'Riya', role: 'Salesperson' } }));
+  must(go('create', { table: 'Team', record: { name: 'Dev', role: 'Service Team' } }));
+  const sk = must(go('create_key', { member_id: 'TM-002' })).key, dk = must(go('create_key', { member_id: 'TM-003' })).key;
+  must(go('create', { table: 'Clients', record: { name: 'Ruheen', salesperson: 'TM-002' } }));
+  add('CL-001', 'Video reels'); add('CL-001', 'Meta ads');
+  assert.equal(e4.fin.sheets['Billing periods'].grid[0][12], 'decline_reason');
+  let [a, b] = periods('SV-001'); assert(a && b, 'two periods');
+
+  // edit one period only: its task follows, the next one stays
+  must(go('edit_period', { billing_id: a.billing_id, due_date: C4.addDays_(a.due_date, 4), amount_inr: 9000, delivery_by: C4.addDays_(a.period_end, 3) }));
+  let a2 = periods('SV-001')[0];
+  assert.equal(a2.due_date, C4.addDays_(a.due_date, 4)); assert.equal(a2.amount_inr, 9000);
+  assert.equal(taskOf(a).end_date, C4.addDays_(a.period_end, 3)); assert.equal(periods('SV-001')[1].period_start, b.period_start);
+  assert.equal(go('edit_period', { billing_id: a.billing_id, period_end: C4.addDays_(a.period_start, -1) }).error, 'bad_value');
+  assert.equal(go('edit_period', { billing_id: a.billing_id, due_date: '2026-02-31' }).error, 'bad_value');
+  // shift: following periods and the next due date move, day after day
+  const newEnd = C4.addDays_(a.period_end, 9);
+  assert.equal(must(go('edit_period', { billing_id: a.billing_id, period_end: newEnd, shift_following: true })).shifted, 1);
+  let b2 = periods('SV-001')[1];
+  assert.equal(b2.period_start, C4.addDays_(newEnd, 1)); assert.equal(b2.due_date, b2.period_start); assert.equal(b2.period_end, end1(b2.period_start));
+  assert.equal(taskOf(b).start_date, b2.period_start); assert.equal(taskOf(b).end_date, b2.period_end);
+  assert.equal(svc('SV-001').next_due_date, C4.addDays_(b2.period_end, 1)); assert.equal(periods('SV-001').length, 2);
+
+  // the fee cannot drop below what is received, and a part-paid period cannot be declined
+  must(go('record_payment', { billing_id: a.billing_id, amount_inr: 4000 }));
+  assert.equal(go('edit_period', { billing_id: a.billing_id, amount_inr: 3000 }).error, 'bad_value');
+  assert.equal(go('decline_period', { billing_id: a.billing_id }).error, 'bad_value');
+
+  // a salesperson's decline waits for approval; the service team is refused
+  assert.equal(go('decline_period', { billing_id: b.billing_id }, dk).error, 'forbidden');
+  const req = must(go('decline_period', { billing_id: b.billing_id, reason: 'Budget' }, sk));
+  assert(req.pending_approval && /Declined: Ruheen/.test(req.summary)); assert.notEqual(periods('SV-001')[1].status, 'Declined');
+  assert.equal(must(go('client', { client_id: 'CL-001' }, sk)).requests.length, 1);
+  const due0 = must(go('client', { client_id: 'CL-001' })).balance_due;
+  must(go('decide', { cr_id: req.cr_id, approve: true }));
+  b2 = periods('SV-001')[1];
+  assert.equal(b2.status, 'Declined'); assert.equal(b2.decline_reason, 'Budget'); assert.equal(b2.declined_on, t);
+  assert.equal(taskOf(b).status, 'Archived');
+  let cl = must(go('client', { client_id: 'CL-001' }));
+  assert.equal(cl.balance_due, due0 - 10000); assert(cl.billing.some(x => x.status === 'Declined' && x.balance_inr === 0));
+  assert.equal(svc('SV-001').end_date, newEnd); assert.equal(svc('SV-001').status, 'Active', 'runs to its last day');
+  assert.equal(go('record_payment', { billing_id: b.billing_id, amount_inr: 1 }).error, 'bad_value');
+  assert.equal(go('invoice', { billing_id: b.billing_id }).error, 'bad_value');
+  // stretching the final period keeps the contract ending with it, and creates nothing new
+  must(go('edit_period', { billing_id: a.billing_id, period_end: C4.addDays_(newEnd, 2) }));
+  assert.equal(svc('SV-001').end_date, C4.addDays_(newEnd, 2));
+  C4.runRules_(C4.addDays_(newEnd, 60));
+  assert.equal(periods('SV-001').length, 2); assert.equal(svc('SV-001').status, 'Ended');
+  assert.equal(must(go('get', { table: 'Clients', id: 'CL-001' })).status, 'Active', 'only that service ended');
+
+  // the last service: end early, client marked Ended once the last day passes; money owed stays owed
+  must(go('create', { table: 'Clients', record: { name: 'Solo', salesperson: 'TM-002' } }));
+  add('CL-002', 'Graphics');
+  const [g1, g2] = periods('SV-003');
+  assert(must(go('client', { client_id: 'CL-002' })).services[0].last_service);
+  must(go('end_service', { service_id: 'SV-003', end_date: g1.period_end, end_client: true }));
+  assert.equal(periods('SV-003')[1].status, 'Declined'); assert.equal(svc('SV-003').status, 'Active');
+  assert.equal(must(go('get', { table: 'Clients', id: 'CL-002' })).status, 'Active');
+  // a later last day brings the dropped period back as a new one
+  must(go('end_service', { service_id: 'SV-003', end_date: g2.period_end, end_client: true }));
+  assert.equal(periods('SV-003').filter(x => x.status !== 'Declined').length, 2);
+  must(go('end_service', { service_id: 'SV-003', end_date: C4.addDays_(t, -1), end_client: true }));
+  assert.equal(svc('SV-003').status, 'Ended'); assert.equal(must(go('get', { table: 'Clients', id: 'CL-002' })).status, 'Ended');
+  cl = must(go('client', { client_id: 'CL-002' })); assert.equal(cl.balance_due, 10000); assert.equal(cl.monthly_value, 0);
+  // restart after the last period: new cycle, client active again
+  assert.equal(go('restart_service', { service_id: 'SV-003', start_date: g1.period_end }).error, 'bad_value');
+  must(go('restart_service', { service_id: 'SV-003', start_date: C4.addDays_(g1.period_end, 3) }));
+  assert.equal(svc('SV-003').status, 'Active'); assert.equal(svc('SV-003').end_date, '');
+  assert.equal(must(go('get', { table: 'Clients', id: 'CL-002' })).status, 'Active');
+  assert.equal(periods('SV-003').pop().period_start, C4.addDays_(g1.period_end, 3));
+
+  // declining the very first period ends the contract at once; delivered work stays on record
+  must(go('create', { table: 'Clients', record: { name: 'Never Paid' } }));
+  const n = must(go('create', { table: 'Services', record: { client_id: 'CL-003', service: 'Graphics', amount_inr: 5000, included_units: 4, start_date: t } }));
+  const np = periods(n.service_id)[0]; must(go('deliver', { task_id: taskOf(np).task_id, add: 1 }));
+  must(go('decline_period', { billing_id: np.billing_id }));
+  assert.equal(svc(n.service_id).status, 'Ended'); assert.equal(taskOf(np).status, 'Done'); assert.equal(taskOf(np).package_qty, 1);
+  C4.runRules_(d(40)); assert.equal(periods(n.service_id).length, 1);
+});
+
 console.log(pass + ' passed');

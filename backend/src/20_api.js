@@ -238,14 +238,16 @@ function commitUpdate_(actor, table, rowNum, before, after, channel) {
 }
 
 // System updates (rules, jobs) skip permission checks but keep the log.
-function systemUpdate_(table, id, changes, channel) {
+function systemUpdate_(table, id, changes, channel) { return updateAs_(SYSTEM_ACTOR, table, id, changes, channel || 'System'); }
+
+function updateAs_(actor, table, id, changes, channel) {
   var row = findRow_(table, id);
   if (!row) return null;
   var before = clean_(row), after = clean_(row);
   for (var k in changes) after[k] = changes[k];
   if (JSON.stringify(before) === JSON.stringify(after)) return after;
   writeRow_(table, row._row, after);
-  log_(SYSTEM_ACTOR, channel || 'System', 'update', table, id, before, after);
+  log_(actor, channel, 'update', table, id, before, after);
   return after;
 }
 
@@ -370,7 +372,7 @@ function checkRules_(table, before, rec) {
     if (!rec.billing_id) fail_('bad_value', 'A payment needs a billing_id');
     if (!(Number(rec.amount_inr) > 0)) fail_('bad_value', 'amount_inr must be more than 0');
     var b = findRow_('Billing periods', rec.billing_id);
-    if (b && b.status === 'Cancelled') fail_('bad_value', rec.billing_id + ' is cancelled');
+    if (b && closed_(b)) fail_('bad_value', rec.billing_id + ' is ' + b.status.toLowerCase());
   }
   if (table === 'Costs' && !(Number(rec.amount_inr) > 0)) fail_('bad_value', 'amount_inr must be more than 0');
   if (table === 'Costs' && !rec.particular) fail_('bad_value', 'Say what the cost is (particular)');
@@ -459,6 +461,8 @@ function apiDecide_(actor, p) {
         result = systemUpdate_('Clients', cr.record_id, { approval: 'Approved' }, p._channel);
         readRows_('Services').forEach(function (s) { if (s.client_id === cr.record_id) generateBilling_(today_(), s.service_id); });
         log_(actor, p._channel, 'approve', 'Clients', cr.record_id, null, null);
+      } else if (proposed._op) {
+        result = applyContractRequest_(actor, cr, proposed, p._channel);
       } else if (cr.action === 'Create') {
         var requester = actorFromMember_(memberById_(cr.requested_by));
         var rec = buildRecord_(cr.table, proposed, requester);

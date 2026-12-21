@@ -27,8 +27,17 @@ function billingView_(D, b) {
   return { billing_id: b.billing_id, client_id: b.client_id, client_name: c.name || b.client_id, phone: c.phone || '', salesperson: D.team[c.salesperson] || '',
     service_id: b.service_id, service: s.service || '', campaign: s.campaign || '', contract_type: s.contract_type || '',
     period_start: b.period_start, period_end: b.period_end, due_date: b.due_date, amount_inr: Number(b.amount_inr) || 0,
-    received_inr: Number(b.received_inr) || 0, balance_inr: b.status === 'Cancelled' ? 0 : balance_(b), status: billingStatus_(b, D.t),
-    stage: billingStage_(b, D.t), invoice_no: b.invoice_no || '', invoice_date: b.invoice_date || '' };
+    received_inr: Number(b.received_inr) || 0, balance_inr: closed_(b) ? 0 : balance_(b), status: billingStatus_(b, D.t),
+    stage: billingStage_(b, D.t), invoice_no: b.invoice_no || '', invoice_date: b.invoice_date || '',
+    declined_on: b.declined_on || '', decline_reason: b.decline_reason || '', delivery_by: deadlineOf_(D, b.billing_id),
+    can_decline: !closed_(b) && !D.billing.some(function (x) { return x.service_id === b.service_id && !closed_(x) && x.period_start >= b.period_start && Number(x.received_inr) > 0; }),
+    last_service: !!s.service_id && lastService_(D.services, s) };
+}
+
+// Delivery deadline of the task a billing period created.
+function deadlineOf_(D, billingId) {
+  if (!D.deadlines) { D.deadlines = {}; D.tasks.forEach(function (x) { if (x.billing_id && x.status !== 'Archived') D.deadlines[x.billing_id] = x.end_date || ''; }); }
+  return D.deadlines[billingId] || '';
 }
 
 function taskView_(D, x) {
@@ -54,7 +63,7 @@ function deliveryLine_(D, x) {
 }
 function otherCostsIn_(D, m) { return sum_(D.costs, function (c) { return costInMonth_(c, m); }); }
 function costsIn_(D, m) { return otherCostsIn_(D, m) + deliveryIn_(D, m); }
-function openBilling_(D) { return D.billing.filter(function (b) { return D.live[b.client_id] && b.status !== 'Cancelled' && balance_(b) > 0; }); }
+function openBilling_(D) { return D.billing.filter(function (b) { return D.live[b.client_id] && !closed_(b) && balance_(b) > 0; }); }
 
 /* ---------- Home ---------- */
 
@@ -127,7 +136,7 @@ function apiFees_(actor, p) {
   if (!/^\d{4}-\d{2}$/.test(m)) fail_('bad_value', 'month must look like 2026-12');
   var rows = [], tot = { billed: 0, collected: collectedIn_(D, m), pending: 0, overdue: 0, past_overdue: 0, collected_year: collectedIn_(D, m.slice(0, 4)) };
   D.billing.forEach(function (b) {
-    if (!D.live[b.client_id] || b.status === 'Cancelled') return;
+    if (!D.live[b.client_id] || closed_(b)) return;
     var dm = b.due_date.slice(0, 7), v;
     if (dm === m) {
       v = billingView_(D, b); v.group = 'This month'; tot.billed += v.amount_inr;
@@ -186,7 +195,7 @@ function apiCalendar_(actor, p) {
   var D = data_(actor), y = String(p.year || today_().slice(0, 4));
   var months = yearMonths_(y).map(function (mm) {
     var o = { month: mm, collected: collectedIn_(D, mm),
-      billed: sum_(D.billing.filter(function (b) { return D.live[b.client_id] && b.status !== 'Cancelled' && b.due_date.slice(0, 7) === mm; }), 'amount_inr') };
+      billed: sum_(D.billing.filter(function (b) { return D.live[b.client_id] && !closed_(b) && b.due_date.slice(0, 7) === mm; }), 'amount_inr') };
     if (isAdmin_(actor)) { o.delivery = deliveryIn_(D, mm); o.costs = otherCostsIn_(D, mm) + o.delivery; o.profit = o.collected - o.costs; }
     return o;
   });
@@ -206,10 +215,10 @@ function apiClients_(actor, p) {
     if (!seesMoney_(actor)) return { client_id: id, name: c.name, status: c.status, city: c.city };
     var svcs = D.services.filter(function (s) { return s.client_id === id; });
     var mv = sum_(svcs.filter(function (s) { return s.status === 'Active'; }), serviceMonthly_);
-    var open = D.billing.filter(function (b) { return b.client_id === id && b.status !== 'Cancelled' && balance_(b) > 0; });
+    var open = D.billing.filter(function (b) { return b.client_id === id && !closed_(b) && balance_(b) > 0; });
     var worst = '', due = 0;
     open.forEach(function (b) { var st = billingStage_(b, D.t); due += balance_(b); if ((STAGE_RANK[st] || 0) > (STAGE_RANK[worst] || 0)) worst = st; });
-    var next = svcs.filter(function (s) { return s.status === 'Active'; }).map(function (s) { return s.next_due_date; }).sort()[0] || '';
+    var next = svcs.filter(function (s) { return s.status === 'Active' && !(s.end_date && s.next_due_date > s.end_date); }).map(function (s) { return s.next_due_date; }).sort()[0] || '';
     var o = clean_(c);
     o.salesperson_name = D.team[c.salesperson] || ''; o.monthly_value = mv; o.anchor = isAnchor_(mv);
     o.services = svcs.filter(function (s) { return s.status === 'Active'; }).map(function (s) { return s.service + (s.campaign ? ' (' + s.campaign + ')' : ''); });
@@ -229,7 +238,7 @@ function apiClient_(actor, p) {
     reminders: readRows_('Reminders').filter(function (r) { return r.client_id === c.client_id && r.status !== 'Archived' && (isAdmin_(actor) || r.owner === actor.member_id || isSales_(actor)); }).map(clean_) };
   if (!seesMoney_(actor)) return out;
   out.client.salesperson_name = D.team[c.salesperson] || '';
-  out.services = D.services.filter(function (s) { return s.client_id === c.client_id; }).map(function (s) { var o = clean_(s); o.monthly_value = serviceMonthly_(s); return o; });
+  out.services = D.services.filter(function (s) { return s.client_id === c.client_id; }).map(function (s) { var o = clean_(s); o.monthly_value = serviceMonthly_(s); o.last_service = lastService_(D.services, s); return o; });
   out.monthly_value = sum_(out.services.filter(function (s) { return s.status === 'Active'; }), 'monthly_value');
   out.anchor = isAnchor_(out.monthly_value);
   out.billing = D.billing.filter(function (b) { return b.client_id === c.client_id; }).map(function (b) { return billingView_(D, b); })

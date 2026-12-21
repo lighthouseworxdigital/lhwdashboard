@@ -191,7 +191,7 @@ function freshStart() {
     ['Projects', 'Deliverables'].forEach(function (t) { clear(books.Operations, t); });
     ['Contracts', 'Invoices', 'Expenses'].forEach(function (t) { clear(books.Finance, t); });
     var all = props_().getProperties();
-    Object.keys(all).forEach(function (k) { if (/^opening_|^inv_seq_/.test(k)) props_().deleteProperty(k); });
+    Object.keys(all).forEach(function (k) { if (/^opening_|^inv_seq_|^endclient_/.test(k)) props_().deleteProperty(k); });
   });
   console.log('Done. Everything is cleared; the next client you add will be CL-001.');
 }

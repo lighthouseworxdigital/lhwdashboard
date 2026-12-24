@@ -330,7 +330,7 @@ ok('setup moves existing rows to the v2 columns; fresh start clears and restarts
   const head = e2.ops.sheets.Clients.grid[0];
   const rec = {}; head.forEach((h, i) => rec[h] = row[i]);
   assert.equal(rec.status, 'Active'); assert.equal(rec.phone, '+918290927072'); assert.equal(rec.city, 'Jaipur'); assert.equal(rec.start_date, '2026-12-19');
-  assert.equal(head.filter(Boolean).length, 11);
+  assert.equal(head.filter(Boolean).length, 12);
   // fresh start clears every record and restarts IDs, keeping Team
   e2.props.seq_Clients = '3'; e2.props.opening_SV_009 = '{}';
   assert.throws(() => C2.freshStart(), /would be erased/); assert.equal(C2.readRows_('Clients').length, 1);
@@ -513,6 +513,19 @@ ok('meetings: telecaller books, salesperson runs them, closing makes the client'
   assert(must(go('clients', {})).rows.some(x => x.client_id === c2.client_id));
   must(go('delete', { table: 'Clients', id: c2.client_id })); assert.equal(raw(a.meeting_id).status, 'Scheduled');
   must(go('archive', { table: 'Meetings', id: a.meeting_id })); assert.equal(raw(a.meeting_id).status, 'Cancelled');
+});
+
+ok('a client keeps Meta ad account IDs as clean text; an older sheet gets the heading', () => {
+  const { ctx: X, ops } = require('./harness').load();
+  const o = console.log; console.log = () => {}; X.setup(); console.log = o;
+  assert.equal(X.adAccountIds_('act_1332246405615023;\n533367305700604 533367305700604'), '1332246405615023, 533367305700604');
+  assert.throws(() => X.adAccountIds_('Ruheen'), /digits only/);
+  const sh = ops.sheets.Clients, n = X.tableSpec_('Clients').spec.columns.length;
+  assert.equal(X.tableSpec_('Clients').spec.columns[n - 1][0], 'ad_account_ids');
+  sh.grid[0].length = n - 1;
+  X.writeRow_('Clients', 2, { client_id: 'CL-001', name: 'A', ad_account_ids: X.checkValue_('Clients', ['ad_account_ids', 'text'], 'act_39203400912345678') });
+  assert.equal(sh.grid[0][n - 1], 'ad_account_ids'); assert.strictEqual(sh.grid[1][n - 1], '39203400912345678');
+  assert.equal(X.readRows_('Clients')[0].ad_account_ids, '39203400912345678');
 });
 
 console.log(pass + ' passed');

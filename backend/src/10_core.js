@@ -165,7 +165,15 @@ function checkValue_(table, col, value) {
     if (!hit) fail_('bad_value', name + ' must be one of: ' + allowed.join(', ') + '. Got "' + value + '"');
     return hit;
   }
+  if (name === 'ad_account_ids') return adAccountIds_(value);
   return value;
+}
+
+// Meta ad account IDs, pasted any way ("act_123", spaces, new lines), kept as "123, 456".
+function adAccountIds_(value) {
+  var ids = value.split(/[\s,;]+/).filter(Boolean).map(function (x) { return x.replace(/^act[_=]/i, ''); });
+  ids.forEach(function (x) { if (!/^\d{6,20}$/.test(x)) fail_('bad_value', 'ad_account_ids must be ad account IDs (digits only), got "' + x + '"'); });
+  return ids.filter(function (x, i) { return ids.indexOf(x) === i; }).join(', ');
 }
 
 function checkRefs_(table, rec) {

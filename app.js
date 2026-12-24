@@ -774,6 +774,8 @@
     I.contact_name = h('input', { type: 'text' });
     I.city = h('input', { type: 'text', placeholder: 'Jaipur' });
     I.industry = h('input', { type: 'text', placeholder: 'Real estate' });
+    // shown once the data link knows the column
+    if (S.meta.tables.Clients.columns.some(function (c) { return c[0] === 'ad_account_ids'; })) I.ad_account_ids = h('input', { type: 'text', placeholder: 'e.g. 1234567890123456' });
     var pick = ('contacts' in navigator && 'ContactsManager' in window) ? h('button', { class: 'btn small', type: 'button', onclick: function () {
       navigator.contacts.select(['name', 'tel'], { multiple: false }).then(function (r) {
         if (!r || !r[0]) return;
@@ -794,6 +796,7 @@
       if (!svcs.length && !confirm('Save ' + I.name.value.trim() + ' without a service?\n\nNo billing, payments or tasks are created until a service is added. Pick a service and fee in the form to set them up now.')) return;
       var rec = { name: I.name.value.trim(), phone: I.phone.value.trim(), contact_name: I.contact_name.value.trim(), city: I.city.value.trim(), industry: I.industry.value.trim() };
       if (I.salesperson && I.salesperson.value) rec.salesperson = I.salesperson.value;
+      if (I.ad_account_ids && I.ad_account_ids.value.trim()) rec.ad_account_ids = I.ad_account_ids.value.trim();
       save.disabled = true; save.textContent = 'Saving\u2026';
       // if a service fails to save, trying again must not add the client twice
       (made ? Promise.resolve(made) : mt ? api('close_meeting', { meeting_id: mt.meeting_id, record: rec, outcome: from.outcome }) : api('create', { table: 'Clients', record: rec })).then(function (c) {
@@ -810,6 +813,7 @@
       fieldWrap('Client or brand name', I.name),
       h('div', { class: 'two-col' }, h('div', { class: 'field' }, h('span', {}, 'Phone'), h('div', { class: 'with-btn' }, I.phone, pick)), fieldWrap('Contact person', I.contact_name)),
       h('div', { class: 'two-col' }, fieldWrap('City', I.city), fieldWrap('Industry', I.industry)),
+      I.ad_account_ids ? fieldWrap('Meta ad account ID', I.ad_account_ids, 'If you run their Meta ads. Use the ad account ID, not the Business Manager ID') : '',
       I.salesperson ? fieldWrap('Salesperson who holds this client', I.salesperson) : '',
       h('div', { class: 'form-step' }, 'Services and billing'),
       wrap,
@@ -1364,6 +1368,7 @@
   function closeSheet() { $('sheet').hidden = true; document.body.classList.remove('sheet-open'); }
 
   function label(name) {
+    if (name === 'ad_account_ids') return 'Meta ad account ID';
     var t = name.replace(/_id$/, '').replace(/_inr$/, ' (\u20b9)').replace(/_qty$/, '').replace(/_/g, ' ');
     return t.charAt(0).toUpperCase() + t.slice(1);
   }

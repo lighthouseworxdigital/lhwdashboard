@@ -35,7 +35,8 @@
           ["status", "list:client_status", "Active, Paused or Ended"],
           ["approval", "list:approval", "Approved, Awaiting (a salesperson's new client) or Rejected"],
           ["start_date", "date", "First day of work, YYYY-MM-DD"],
-          ["notes", "text", "Anything else"]
+          ["notes", "text", "Anything else"],
+          ["ad_account_ids", "text", "Meta ad account ID, digits only (the ad account, not the Business Manager). Several: separate with commas"]
         ]
       },
       "Tasks": {
